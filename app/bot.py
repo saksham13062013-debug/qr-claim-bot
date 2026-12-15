@@ -162,6 +162,67 @@ def _cfg(cfg: dict | None = None) -> dict:
 
 
 
+
+def _kb_btn(cfg: dict, key: str) -> KeyboardButton:
+    """Reply keyboard button from config (text + optional style/icon)."""
+    from app.services import button_config as btn_cfg
+
+    meta = (cfg or {}).get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {
+        "text": key,
+        "style": "primary",
+        "icon": None,
+    }
+    text = str(meta.get("text") or key)[:64]
+    style = meta.get("style") or "primary"
+    icon = meta.get("icon")
+    kwargs: dict = {"text": text}
+    if icon:
+        try:
+            return KeyboardButton(
+                text=text, style=style, icon_custom_emoji_id=str(icon)
+            )
+        except TypeError:
+            try:
+                return KeyboardButton(text=text, icon_custom_emoji_id=str(icon))
+            except TypeError:
+                pass
+    try:
+        return KeyboardButton(text=text, style=style)
+    except TypeError:
+        return KeyboardButton(text=text)
+
+
+def _ik_btn(cfg: dict, key: str, **extra) -> InlineKeyboardButton:
+    """Inline button from config; extra = callback_data / url / web_app."""
+    from app.services import button_config as btn_cfg
+
+    meta = (cfg or {}).get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {
+        "text": key,
+        "style": "primary",
+        "icon": None,
+    }
+    text = str(meta.get("text") or key)[:64]
+    style = meta.get("style") or "primary"
+    icon = meta.get("icon")
+    kwargs = {"text": text, **extra}
+    if icon:
+        try:
+            return InlineKeyboardButton(
+                style=style, icon_custom_emoji_id=str(icon), **kwargs
+            )
+        except TypeError:
+            try:
+                return InlineKeyboardButton(
+                    icon_custom_emoji_id=str(icon), **kwargs
+                )
+            except TypeError:
+                pass
+    try:
+        return InlineKeyboardButton(style=style, **kwargs)
+    except TypeError:
+        return InlineKeyboardButton(**{k: v for k, v in kwargs.items() if k != "style"})
+
+
 def main_menu_kb(cfg: dict | None = None) -> ReplyKeyboardMarkup:
     """Clear 2-column menu: money actions first, then info."""
     from app.services import button_config as btn_cfg
@@ -760,11 +821,11 @@ async def menu_label_dispatcher(message: Message, state: FSMContext, bot: Bot):
     elif key == "my_claims":
         await my_claims(message, bot)
     elif key == "withdraw":
-        await withdraw_start(message, bot)
+        await withdraw_start(message, state, bot)
     elif key == "history":
         await tx_history(message, bot)
     elif key == "support":
-        await support_start(message, bot)
+        await support_start(message, state, bot)
     elif key == "help":
         await help_cmd(message, bot)
 
