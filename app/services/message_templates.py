@@ -12,95 +12,188 @@ from app.services.settings_service import get_setting, set_setting
 
 DEFAULT_TEMPLATES: dict[str, str] = {
     "msg_welcome": (
-        f"{pe('wave')} <b>Welcome, {{name}}!</b>\n\n"
+        f"<b>Welcome, {{name}}!</b>\n\n"
         f"{{welcome_body}}\n\n"
-        f"{pe('spark')} Use the menu below to get started."
+        f"Use the menu below to get started."
     ),
     "msg_welcome_body": (
-        f"{pe('diamond')} Claim exclusive one-time QR rewards\n"
-        f"{pe('money')} Track your balance and withdraw easily\n\n"
+        f"Claim exclusive one-time QR rewards\n"
+        f"Track your balance and withdraw easily\n\n"
         f"<b>How it works</b>\n"
-        f"{pe('lock')} 1. Join required channels (if asked)\n"
-        f"{pe('claim')} 2. Tap <b>CLAIM QR</b> on a reward\n"
-        f"{pe('send')} 3. Submit your claim\n"
-        f"{pe('check')} 4. Get paid after approval\n"
-        f"{pe('wallet')} 5. Withdraw via UPI / Binance\n\n"
-        f"{pe('warn')} Each QR can be claimed by only <b>ONE</b> user."
+        f"1. Join required channels (if asked)\n"
+        f"2. Tap <b>CLAIM QR</b> on a reward\n"
+        f"3. Submit your claim\n"
+        f"4. Get paid after approval\n"
+        f"5. Withdraw via UPI / Binance\n\n"
+        f"Each QR can be claimed by only <b>ONE</b> user."
     ),
     "msg_force_join": (
-        f"{pe('lock')} <b>Join required channels</b>\n\n"
+        f"<b>Join required channels</b>\n\n"
         f"You must join the channel(s) below before using the bot.\n\n"
-        f"{pe('check')} After joining, tap <b>I Joined – Check Again</b>."
+        f"After joining, tap <b>I Joined – Check Again</b>."
     ),
     "msg_force_join_ok": (
-        f"{pe('check')} <b>Verified</b> · Welcome, {{name}}!\n\n{{welcome_body}}"
+        f"<b>Verified</b> · Welcome, {{name}}!\n\n{{welcome_body}}"
     ),
     "msg_how_to_claim": (
-        f"{pe('help')} <b>How to claim a reward</b>\n\n"
+        f"<b>How to claim a reward</b>\n\n"
         "1. When a reward is live, you get a <b>private message</b> from this bot.\n"
         "2. Tap <b>CLAIM QR</b>.\n"
         "3. Required channels must already be joined.\n"
         "4. Review the QR image, then tap <b>Submit Claim</b>.\n"
         "5. Admin reviews — reward goes to your wallet.\n"
         "6. Withdraw via <b>UPI</b> or <b>Binance ID</b>.\n\n"
-        f"{pe('warn')} <i>Each QR can be claimed by only one user.</i>"
+        f"<i>Each QR can be claimed by only one user.</i>"
     ),
     "msg_balance": (
-        f"{pe('wallet')} <b>Your wallet</b>\n\n"
-        f"{pe('money')} Balance: <b>{{balance}}</b>\n"
-        f"{pe('clock')} Pending: <b>{{pending}}</b>\n"
-        f"{pe('chart')} Total earned: <b>{{total_earned}}</b>"
+        f"<b>Your wallet</b>\n\n"
+        f"Balance: <b>{{balance}}</b>\n"
+        f"Pending: <b>{{pending}}</b>\n"
+        f"Total earned: <b>{{total_earned}}</b>"
     ),
     "msg_claim_submitted": (
-        f"{pe('send')} <b>Submitted</b> · {{title}}\n"
-        f"{pe('money')} Reward: <b>{{reward}}</b>\n"
-        f"{pe('clock')} Status: Pending review\n"
-        f"{pe('bell')} We will notify you here after approval."
+        f"<b>Submitted</b> · {{title}}\n"
+        f"Reward: <b>{{reward}}</b>\n"
+        f"Status: Pending review\n"
+        f"We will notify you here after approval."
     ),
     "msg_claim_approved": (
-        f"{pe('check')} <b>Approved</b> · {{title}}\n"
-        f"{pe('money')} Reward: <b>{{reward}}</b>\n"
-        f"{pe('party')} Credited to your wallet.\n"
-        f"{pe('wallet')} Menu → Balance / Withdraw"
+        f"<b>Approved</b> · {{title}}\n"
+        f"Reward: <b>{{reward}}</b>\n"
+        f"Credited to your wallet.\n"
+        f"Menu → Balance / Withdraw"
     ),
     "msg_claim_rejected": (
-        f"{pe('cross')} <b>Rejected</b> · {{title}}\n"
-        f"{pe('doc')} Reason: {{reason}}\n"
+        f"<b>Rejected</b> · {{title}}\n"
+        f"Reason: {{reason}}\n"
         "This claim will not be paid.\n"
-        f"{pe('bell')} Wait for the next task to claim again."
+        f"Wait for the next task to claim again."
     ),
     "msg_claim_hold": (
-        f"{pe('pause')} <b>On hold</b> · {{title}}\n"
-        f"{pe('money')} Reward: <b>{{reward}}</b>\n"
-        f"{pe('search')} Under extra review.\n"
-        f"{pe('bell')} You will be notified when decided."
+        f"<b>On hold</b> · {{title}}\n"
+        f"Reward: <b>{{reward}}</b>\n"
+        f"Under extra review.\n"
+        f"You will be notified when decided."
     ),
     "msg_already_claimed": (
-        f"{pe('ban')} <b>Already claimed</b>\n\n"
-        f"{pe('link')} QR: <code>{{code}}</code>\n"
-        f"{pe('user')} Claimed by: {{claimer}}"
+        f"<b>Already claimed</b>\n\n"
+        f"QR: <code>{{code}}</code>\n"
+        f"Claimed by: {{claimer}}"
     ),
     "msg_withdraw_start": (
-        f"{pe('money')} <b>Withdraw</b>\n\n"
-        f"{pe('wallet')} Balance: <b>{{balance}}</b>\n"
-        f"{pe('down')} Min: <b>{{min_amount}}</b> · {pe('chart')} Max: <b>{{max_amount}}</b>\n\n"
+        f"<b>Withdraw</b>\n\n"
+        f"Balance: <b>{{balance}}</b>\n"
+        f"Min: <b>{{min_amount}}</b> · Max: <b>{{max_amount}}</b>\n\n"
         "Choose payout method below."
     ),
     "msg_support_start": (
-        f"{pe('support')} <b>Support</b>\n\n"
+        f"<b>Support</b>\n\n"
         "Describe your issue in one message.\n"
         "An admin will reply here."
     ),
     "msg_group_private_only": (
-        f"{pe('robot')} This bot works in <b>private chat</b> only.\n"
+        f"This bot works in <b>private chat</b> only.\n"
         "Open the bot profile → Start / Message."
     ),
     "msg_new_task_caption": (
-        f"{pe('new')} <b>New task #{{id}}</b> · {{app}}\n"
-        f"{pe('money')} Your reward: <b>{{reward}}</b>\n"
-        f"{pe('clock')} Expires: {{expires}}\n"
-        f"{pe('fire')} Claim before opening the payment link."
+        f"<b>New task #{{id}}</b> · {{app}}\n"
+        f"Your reward: <b>{{reward}}</b>\n"
+        f"Expires: {{expires}}\n"
+        f"Claim before opening the payment link."
     ),
+
+    "msg_help": (
+        f"<b>Help</b>\n\n"
+        f"Use the menu buttons or commands:\n"
+        f"• Balance — wallet balance\n"
+        f"• My Claims — your claim history\n"
+        f"• Withdraw — request payout\n"
+        f"• Support — contact admins\n\n"
+        f"Each QR is one-time and first-come first-served."
+    ),
+    "msg_my_claims_empty": (
+        f"<b>My Claims</b>\n\n"
+        "You have no claims yet.\n"
+        "When a task is posted, tap <b>CLAIM QR</b>."
+    ),
+    "msg_my_claims_header": (
+        f"<b>My Claims</b> ({{count}})\n\n{{lines}}"
+    ),
+    "msg_history_empty": (
+        f"<b>Transaction history</b>\n\n"
+        "No transactions yet."
+    ),
+    "msg_history_header": (
+        f"<b>Transaction history</b>\n\n{{lines}}"
+    ),
+    "msg_withdraw_amount": (
+        f"<b>Withdraw</b>\n\n"
+        "Send the amount in USD (example: <code>5</code> or <code>5.50</code>).\n"
+        f"Available: <b>{{balance}}</b> · Min <b>{{min_amount}}</b>"
+    ),
+    "msg_withdraw_submitted": (
+        f"<b>Withdrawal requested</b>\n\n"
+        f"Amount: <b>{{amount}}</b>\n"
+        f"Method: <b>{{method}}</b>\n"
+        f"Details: <code>{{details}}</code>\n\n"
+        "An admin will process it manually."
+    ),
+    "msg_withdraw_paid": (
+        f"<b>Withdrawal paid</b>\n\n"
+        f"Amount: <b>{{amount}}</b>\n"
+        f"Ref: <code>{{reference}}</code>"
+    ),
+    "msg_withdraw_rejected": (
+        f"<b>Withdrawal rejected</b>\n\n"
+        f"Amount: <b>{{amount}}</b>\n"
+        f"Reason: {{reason}}\n\n"
+        "Balance has been refunded."
+    ),
+    "msg_support_sent": (
+        f"Support message sent.\n"
+        "An admin will reply here."
+    ),
+    "msg_support_cancelled": (
+        f"Support cancelled."
+    ),
+    "msg_qr_expired": (
+        f"<b>This QR has expired.</b>"
+    ),
+    "msg_qr_invalid": (
+        f"<b>Invalid QR</b>\nThis code is unknown or removed."
+    ),
+    "msg_qr_not_available": (
+        f"<b>QR not available</b>\nStatus: <code>{{status}}</code>"
+    ),
+    "msg_claim_reserved": (
+        f"<b>You claimed this task</b>\n\n"
+        f"Reward: <b>{{reward}}</b>\n"
+        "Open the link, complete payment, then tap <b>Submit Claim</b>."
+    ),
+    "msg_user_banned": (
+        f"Your account is restricted. Contact support."
+    ),
+    "msg_maintenance": (
+        f"Bot is under maintenance. Please try again later."
+    ),
+    "msg_payout_choose": (
+        f"Choose payout method: <b>UPI</b> or <b>Binance ID</b>."
+    ),
+    "msg_payout_details_prompt": (
+        f"Send your <b>{{method}}</b> details now."
+    ),
+    "msg_withdraw_no_balance": (
+        "<b>Insufficient balance</b>\n\n"
+        "Your balance is <b>{balance}</b>.\n"
+        "Claim rewards and wait for approval before withdrawing."
+    ),
+    "msg_withdraw_below_min": (
+        "<b>Balance too low</b>\n\n"
+        "Balance: <b>{balance}</b>\n"
+        "Minimum withdrawal: <b>{min_amount}</b>\n\n"
+        "Earn more rewards before requesting a payout."
+    ),
+
 }
 
 TEMPLATE_LABELS: dict[str, str] = {
@@ -119,6 +212,28 @@ TEMPLATE_LABELS: dict[str, str] = {
     "msg_support_start": "Support prompt",
     "msg_group_private_only": "Group private-only notice",
     "msg_new_task_caption": "New task notification caption",
+    "msg_help": "Help menu text",
+    "msg_my_claims_empty": "My Claims (empty)",
+    "msg_my_claims_header": "My Claims list",
+    "msg_history_empty": "History (empty)",
+    "msg_history_header": "History list",
+    "msg_withdraw_amount": "Withdraw amount prompt",
+    "msg_withdraw_submitted": "Withdrawal requested",
+    "msg_withdraw_paid": "Withdrawal paid (user)",
+    "msg_withdraw_rejected": "Withdrawal rejected (user)",
+    "msg_support_sent": "Support message sent",
+    "msg_support_cancelled": "Support cancelled",
+    "msg_qr_expired": "QR expired",
+    "msg_qr_invalid": "QR invalid",
+    "msg_qr_not_available": "QR not available",
+    "msg_claim_reserved": "Claim reserved (after CLAIM)",
+    "msg_user_banned": "User banned notice",
+    "msg_maintenance": "Maintenance mode",
+    "msg_payout_choose": "Choose payout method",
+    "msg_payout_details_prompt": "Enter payout details",
+    "msg_withdraw_no_balance": "Withdraw blocked · zero balance",
+    "msg_withdraw_below_min": "Withdraw blocked · below minimum",
+
 }
 
 

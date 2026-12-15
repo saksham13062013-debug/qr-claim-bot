@@ -119,6 +119,10 @@ async def init_db() -> None:
             "ADD COLUMN IF NOT EXISTS dm_on_join_text TEXT"
         ))
         await conn.execute(text(
+            "ALTER TABLE group_chat_settings "
+            "ADD COLUMN IF NOT EXISTS antinsfw BOOLEAN DEFAULT FALSE"
+        ))
+        await conn.execute(text(
             """
             CREATE TABLE IF NOT EXISTS group_locked_users (
                 id SERIAL PRIMARY KEY,

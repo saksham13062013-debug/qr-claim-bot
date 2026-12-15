@@ -44,95 +44,111 @@ _CONNECTED_CHATS: dict[int, int] = {}
 
 HELP_SECTIONS: dict[str, str] = {
     "home": (
-        f"{pe('tools')} <b>Group Tools</b>\n"
-        f"<i>Admins · group or private DM</i>\n\n"
-        f"In DM: <code>/connect -100…</code> then run commands.\n"
-        f"{pe('spark')} Pick a category below"
+        f"{pe('tools')} <b>Group Management</b>\n"
+        f"<i>Admin tools · group chat or private DM</i>\n"
+        f"{'─' * 24}\n\n"
+        f"{pe('spark')} Select a category below.\n\n"
+        f"{pe('plug')} <b>DM mode:</b> <code>/connect -100…</code>\n"
+        f"then run the same commands from private chat."
     ),
     "welcome": (
-        f"{pe('wave')} <b>Welcome &amp; Goodbye</b>\n\n"
-        f"<code>/setwelcome</code> text\n"
-        f"<code>/welcome</code> on/off\n"
-        f"<code>/setgoodbye</code> text\n"
-        f"<code>/goodbye</code> on/off\n"
-        f"<code>/resetwelcome</code>\n"
-        f"<code>/eid</code> custom emoji id\n\n"
-        f"Placeholders: <code>{{mention}}</code> <code>{{name}}</code> <code>{{id}}</code> <code>{{chat}}</code>"
+        f"{pe('wave')} <b>Welcome &amp; Goodbye</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/setwelcome</code> — set welcome text\n"
+        f"<code>/welcome</code> — toggle on/off\n"
+        f"<code>/setgoodbye</code> — set goodbye text\n"
+        f"<code>/goodbye</code> — toggle on/off\n"
+        f"<code>/resetwelcome</code> — restore default\n"
+        f"<code>/eid</code> — get custom emoji id\n\n"
+        f"{pe('doc')} Placeholders:\n"
+        f"<code>{{mention}}</code> <code>{{name}}</code>\n"
+        f"<code>{{id}}</code> <code>{{chat}}</code>"
     ),
     "rules": (
-        f"{pe('rules')} <b>Rules</b>\n\n"
-        f"<code>/setrules</code> text\n"
-        f"<code>/rules</code> show rules"
+        f"{pe('rules')} <b>Rules</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/setrules</code> — set group rules\n"
+        f"<code>/rules</code> — show rules"
     ),
     "warns": (
-        f"{pe('warn')} <b>Warn system</b>\n\n"
-        f"<code>/warn</code> reply or id\n"
-        f"<code>/unwarn</code>\n"
-        f"<code>/resetwarns</code>\n"
-        f"<code>/warns</code> check\n\n"
-        f"At limit → auto ban"
+        f"{pe('warn')} <b>Warn system</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/warn</code> — warn (reply / id / @user)\n"
+        f"<code>/unwarn</code> — remove one warn\n"
+        f"<code>/resetwarns</code> — clear all warns\n"
+        f"<code>/warns</code> — check warn count\n\n"
+        f"{pe('ban')} At warn limit → auto-ban"
     ),
     "mod": (
-        f"{pe('ban')} <b>Moderation</b>\n\n"
-        f"<code>/ban</code> <code>/unban</code> <code>/kick</code>\n"
-        f"<code>/tban 1h</code> temp ban\n"
-        f"<code>/mute</code> <code>/unmute</code>\n"
-        f"<code>/lock</code> <code>/unlock</code> user message lock\n"
-        f"<code>/locks</code> list locked\n"
-        f"<code>/unbanall</code> <code>/unmuteall</code>\n"
-        f"<code>/frozen</code> <code>/scanfrozen</code>\n"
-        f"<code>/purge</code> delete to reply"
+        f"{pe('ban')} <b>Moderation</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/ban</code> · <code>/unban</code> · <code>/kick</code>\n"
+        f"<code>/tban 1h</code> — temporary ban\n"
+        f"<code>/mute</code> · <code>/unmute</code>\n"
+        f"<code>/lock</code> · <code>/unlock</code> — lock user messages\n"
+        f"<code>/locks</code> — list locked users\n"
+        f"<code>/unbanall</code> · <code>/unmuteall</code>\n"
+        f"<code>/frozen</code> · <code>/scanfrozen</code>\n"
+        f"<code>/purge</code> — delete from reply to now\n\n"
+        f"{pe('warn')} Reply to a user, or pass id / @username"
     ),
     "pins": (
-        f"{pe('pin')} <b>Pins &amp; cleanup</b>\n\n"
-        f"<code>/pin</code> <code>/unpin</code> <code>/unpinall</code>\n"
-        f"<code>/del</code> delete replied\n"
-        f"<code>/purge</code> <code>/spurge</code>"
+        f"{pe('pin')} <b>Pins &amp; cleanup</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/pin</code> · <code>/unpin</code> · <code>/unpinall</code>\n"
+        f"<code>/del</code> — delete replied message\n"
+        f"<code>/purge</code> · <code>/spurge</code>"
     ),
     "admin": (
-        f"{pe('crown')} <b>Admin tools</b>\n\n"
-        f"<code>/promote</code> <code>/demote</code>\n"
-        f"<code>/approve</code> <code>/disapprove</code>\n"
-        f"<code>/admins</code> <code>/staff</code>\n"
-        f"<code>/slowmode</code> seconds"
+        f"{pe('crown')} <b>Admin tools</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/promote</code> · <code>/demote</code>\n"
+        f"<code>/approve</code> · <code>/disapprove</code>\n"
+        f"<code>/admins</code> · <code>/staff</code>\n"
+        f"<code>/slowmode</code> — seconds (0 = off)"
     ),
     "automod": (
-        f"{pe('shield')} <b>Auto-mod</b>\n\n"
-        f"<code>/antilink</code> <code>/antiforward</code>\n"
+        f"{pe('shield')} <b>Auto-moderation</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/antilink</code> · <code>/antiforward</code>\n"
         f"<code>/antiflood</code>\n"
         f"<code>/lock</code> links|forward|anon\n"
-        f"<code>/unlock</code>"
+        f"<code>/unlock</code> links|forward|anon"
     ),
     "forcejoin": (
-        f"{pe('link')} <b>Group force-join</b>\n\n"
-        f"Separate from bot DM force-join.\n\n"
-        f"<code>/forcejoin</code> on/off\n"
-        f"<code>/addfjoin</code> @channel\n"
-        f"<code>/delfjoin</code>\n"
-        f"<code>/listfjoin</code>\n\n"
-        f"Bot must be admin in those channels."
+        f"{pe('link')} <b>Group force-join</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<i>Separate from bot DM force-join.</i>\n\n"
+        f"<code>/forcejoin</code> — on/off\n"
+        f"<code>/addfjoin</code> — @channel\n"
+        f"<code>/delfjoin</code> — remove channel\n"
+        f"<code>/listfjoin</code> — list channels\n\n"
+        f"{pe('warn')} Bot must be admin in those channels."
     ),
     "notes": (
-        f"{pe('note')} <b>Notes · Filters</b>\n\n"
-        f"<code>/save</code> <code>/get</code> <code>/notes</code>\n"
-        f"<code>/filter</code> <code>/filters</code>\n"
-        f"<code>/blacklist</code>"
+        f"{pe('note')} <b>Notes · Filters · Blacklist</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/save</code> · <code>/get</code> · <code>/notes</code>\n"
+        f"<code>/filter</code> · <code>/filters</code>\n"
+        f"<code>/blacklist</code> · <code>/unblacklist</code>"
     ),
     "connect": (
-        f"{pe('plug')} <b>DM control</b>\n\n"
+        f"{pe('plug')} <b>DM control</b>\n"
+        f"{'─' * 24}\n\n"
         f"<code>/connect -100xxxxxxxxxx</code>\n"
         f"<code>/disconnect</code>\n"
         f"<code>/connection</code>\n\n"
-        f"You must be admin in that group."
+        f"{pe('check')} You must be admin in that group."
     ),
     "info": (
-        f"{pe('info')} <b>Info</b>\n\n"
-        f"<code>/id</code> <code>/info</code>\n"
-        f"<code>/report</code>\n"
-        f"<code>/grouphelp</code>"
+        f"{pe('info')} <b>Info</b>\n"
+        f"{'─' * 24}\n\n"
+        f"<code>/id</code> — chat / user id\n"
+        f"<code>/info</code> — user details\n"
+        f"<code>/report</code> — report to admins\n"
+        f"<code>/grouphelp</code> — this menu"
     ),
 }
-
 
 
 def _btn(text: str, data: str, style: str, icon: str | None = None) -> InlineKeyboardButton:
@@ -148,25 +164,55 @@ def _btn(text: str, data: str, style: str, icon: str | None = None) -> InlineKey
         return InlineKeyboardButton(text=text, callback_data=data)
 
 
-def help_keyboard(section: str = "home") -> InlineKeyboardMarkup:
+def help_keyboard(section: str = "home", cfg: dict | None = None) -> InlineKeyboardMarkup:
+    """Category buttons — labels/icons from button_config (admin editable)."""
+    from app.services import button_config as btn_cfg
+
+    store = cfg if isinstance(cfg, dict) else btn_cfg.DEFAULT_BUTTONS
+
+    def gbtn(key: str, data: str, fallback_text: str, style: str, pe_key: str) -> InlineKeyboardButton:
+        meta = store.get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {}
+        text = str(meta.get("text") or fallback_text)[:64]
+        icon = meta.get("icon") or pe_id(pe_key)
+        return _btn(text, data, style, str(icon) if icon else None)
+
     if section == "home":
         rows = [
-            [_btn("Welcome", "ghelp:welcome", "success", pe_id("wave")), _btn("Rules", "ghelp:rules", "primary", pe_id("rules"))],
-            [_btn("Warns", "ghelp:warns", "danger", pe_id("warn")), _btn("Moderation", "ghelp:mod", "danger", pe_id("ban"))],
-            [_btn("Pins", "ghelp:pins", "primary", pe_id("pin")), _btn("Admin", "ghelp:admin", "primary", pe_id("crown"))],
-            [_btn("Auto-mod", "ghelp:automod", "success", pe_id("shield")), _btn("Force-join", "ghelp:forcejoin", "success", pe_id("link"))],
-            [_btn("Notes", "ghelp:notes", "success", pe_id("note")), _btn("DM connect", "ghelp:connect", "primary", pe_id("plug"))],
-            [_btn("Info", "ghelp:info", "primary", pe_id("info")), _btn("Close", "ghelp:close", "danger", pe_id("cross"))],
-        ]
-    else:
-        rows = [
             [
-                _btn("Menu", "ghelp:home", "primary", pe_id("home")),
-                _btn("Close", "ghelp:close", "danger", pe_id("cross")),
-            ]
+                gbtn("ghelp_welcome", "ghelp:welcome", "Welcome", "success", "wave"),
+                gbtn("ghelp_rules", "ghelp:rules", "Rules", "primary", "rules"),
+            ],
+            [
+                gbtn("ghelp_warns", "ghelp:warns", "Warns", "danger", "warn"),
+                gbtn("ghelp_mod", "ghelp:mod", "Moderation", "danger", "ban"),
+            ],
+            [
+                gbtn("ghelp_pins", "ghelp:pins", "Pins", "primary", "pin"),
+                gbtn("ghelp_admin", "ghelp:admin", "Admin", "primary", "crown"),
+            ],
+            [
+                gbtn("ghelp_automod", "ghelp:automod", "Auto-mod", "success", "shield"),
+                gbtn("ghelp_forcejoin", "ghelp:forcejoin", "Force-join", "success", "link"),
+            ],
+            [
+                gbtn("ghelp_notes", "ghelp:notes", "Notes", "success", "note"),
+                gbtn("ghelp_connect", "ghelp:connect", "DM connect", "primary", "plug"),
+            ],
+            [
+                gbtn("ghelp_info", "ghelp:info", "Info", "primary", "info"),
+                gbtn("ghelp_close", "ghelp:close", "Close", "danger", "cross"),
+            ],
         ]
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+        return InlineKeyboardMarkup(inline_keyboard=rows)
 
+    # Sub-section: back + close
+    rows = [
+        [
+            gbtn("ghelp_home", "ghelp:home", "Menu", "primary", "home"),
+            gbtn("ghelp_close", "ghelp:close", "Close", "danger", "cross"),
+        ]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 
@@ -592,13 +638,20 @@ async def cmd_grouphelp(message: Message, bot: Bot):
     if message.chat.type == ChatType.PRIVATE:
         cid = _CONNECTED_CHATS.get(message.from_user.id) if message.from_user else None
         if cid:
-            extra = f"\n\n🔌 Connected: <code>{cid}</code>"
+            extra = f"\n\n{pe('plug')} Connected: <code>{cid}</code>"
         else:
-            extra = "\n\n💡 Tip: <code>/connect -100…</code> to control a group from DM."
+            extra = f"\n\n{pe('spark')} Tip: <code>/connect -100…</code> to control a group from DM."
+    cfg = None
+    try:
+        from app.services import button_config as btn_cfg
+        async with get_db_context() as session:
+            cfg = await btn_cfg.get_all_buttons(session)
+    except Exception:
+        cfg = None
     await message.reply(
-        f"{pe('robot')} " + HELP_SECTIONS["home"] + extra,
+        HELP_SECTIONS["home"] + extra,
         parse_mode=ParseMode.HTML,
-        reply_markup=help_keyboard("home"),
+        reply_markup=help_keyboard("home", cfg),
     )
 
 
@@ -635,17 +688,24 @@ async def ghelp_callback(callback: CallbackQuery, bot: Bot):
 
     text = HELP_SECTIONS.get(section, HELP_SECTIONS["home"])
     kb_section = "home" if section == "home" else section
+    cfg = None
+    try:
+        from app.services import button_config as btn_cfg
+        async with get_db_context() as session:
+            cfg = await btn_cfg.get_all_buttons(session)
+    except Exception:
+        cfg = None
     try:
         await callback.message.edit_text(
             text,
             parse_mode=ParseMode.HTML,
-            reply_markup=help_keyboard(kb_section),
+            reply_markup=help_keyboard(kb_section, cfg),
         )
     except Exception:
         await callback.message.answer(
             text,
             parse_mode=ParseMode.HTML,
-            reply_markup=help_keyboard(kb_section),
+            reply_markup=help_keyboard(kb_section, cfg),
         )
     await callback.answer()
 
@@ -794,29 +854,66 @@ async def cmd_warn(message: Message, bot: Bot):
     uid = _target_user_id(message)
     if not uid:
         await message.reply(
+            f"{pe('warn')} Reply to a user, or:\n"
+            f"<code>/warn user_id [reason]</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    reason = _reason(message)
+    admin_id = message.from_user.id if message.from_user else 0
+    chat_id = _cid(message)
+    async with get_db_context() as session:
+        s = await get_or_create_settings(session, chat_id)
+        limit = int(getattr(s, "warn_limit", None) or 3)
+        session.add(
+            GroupWarn(
+                chat_id=chat_id,
+                user_id=uid,
+                admin_id=admin_id,
+                reason=reason[:500],
+            )
+        )
+        await session.flush()
+        count = (
+            await session.execute(
+                select(GroupWarn).where(
+                    GroupWarn.chat_id == chat_id,
+                    GroupWarn.user_id == uid,
+                )
+            )
+        ).scalars().all()
+        count_n = len(count)
+        await session.commit()
+    try:
+        await _tg_group_log(
+            "GROUP_WARN",
+            message,
+            target_id=uid,
+            detail=f"Reason: {reason}\nCount: {count_n}/{limit}",
+            bot=bot,
+        )
+    except Exception:
+        pass
+    await message.reply(
         f"{pe('warn')} <b>Warned</b> <a href=\"tg://user?id={uid}\"><code>{uid}</code></a> "
-        f"({count}/{limit})\n"
+        f"({count_n}/{limit})\n"
         f"{pe('doc')} Reason: {reason}",
         parse_mode=ParseMode.HTML,
         reply_markup=action_kb("warn", uid),
     )
-    if count >= limit:
+    if count_n >= limit:
         try:
-            await bot.ban_chat_member(_cid(message), uid)
+            await bot.ban_chat_member(chat_id, uid)
             try:
-                await _log_ban(
-                    _cid(message),
-                    uid,
-                    message.from_user.id if message.from_user else None,
-                )
+                await _log_ban(chat_id, uid, admin_id)
             except Exception:
                 pass
             await message.reply(
-                f"Warn limit reached. User <code>{uid}</code> banned.",
+                f"{pe('ban')} Warn limit reached. User <code>{uid}</code> banned.",
                 parse_mode=ParseMode.HTML,
             )
         except Exception as e:
-            await message.reply(f"Could not ban: {e}")
+            await message.reply(f"{pe('cross')} Could not ban: {e}", parse_mode=ParseMode.HTML)
 
 
 @router.message(Command("unwarn"))
@@ -914,6 +1011,10 @@ async def cmd_ban(message: Message, bot: Bot):
         await bot.ban_chat_member(_cid(message), uid)
         try:
             await _log_ban(_cid(message), uid, message.from_user.id if message.from_user else None)
+        except Exception:
+            pass
+        try:
+            await _tg_group_log("GROUP_BAN", message, target_id=uid, detail=f"Reason: {reason}", bot=bot)
         except Exception:
             pass
         try:
@@ -1036,7 +1137,19 @@ async def cmd_mute(message: Message, bot: Bot):
     try:
         await bot.restrict_chat_member(_cid(message), uid, permissions=_mute_perms())
         try:
-            await _log_mute(_cid(message), uid, message.from_user.id if message.from_user else None)
+            await _log_mute(
+                _cid(message), uid, message.from_user.id if message.from_user else None
+            )
+        except Exception:
+            pass
+        try:
+            await _tg_group_log(
+                "GROUP_MUTE",
+                message,
+                target_id=uid,
+                detail=f"Reason: {_reason(message)}",
+                bot=bot,
+            )
         except Exception:
             pass
         await message.reply(
@@ -1440,10 +1553,23 @@ async def _toggle_flag(message: Message, bot: Bot, field: str, label: str):
         return
     async with get_db_context() as session:
         s = await get_or_create_settings(session, _cid(message))
+        if not hasattr(s, field):
+            await message.reply(f"{pe('cross')} Unknown setting: <code>{field}</code>", parse_mode=ParseMode.HTML)
+            return
         cur = bool(getattr(s, field))
         setattr(s, field, not cur)
+        await session.commit()
         state = "ON" if not cur else "OFF"
-    await message.reply(f"{label}: <b>{state}</b>", parse_mode=ParseMode.HTML)
+    try:
+        await _tg_group_log(
+            "GROUP_SETTING",
+            message,
+            detail=f"{label}: <b>{state}</b>",
+            bot=bot,
+        )
+    except Exception:
+        pass
+    await message.reply(f"{pe('gear')} {label}: <b>{state}</b>", parse_mode=ParseMode.HTML)
 
 
 @router.message(Command("antilink"))
@@ -2040,7 +2166,7 @@ async def cmd_reply(message: Message, bot: Bot):
 
 @router.message(Command("antinsfw"))
 async def cmd_antinsfw(message: Message, bot: Bot):
-    await _toggle_flag(message, bot, "antichannel", "Anti-NSFW (flag stored)")
+    await _toggle_flag(message, bot, "antinsfw", "Anti-NSFW")
 
 
 @router.message(Command("autodelete"))
@@ -2777,6 +2903,31 @@ async def cmd_zombies(message: Message, bot: Bot):
 # ---------------------------------------------------------------------------
 
 
+async def _tg_group_log(
+    event_type: str,
+    message: Message,
+    *,
+    target_id: int | None = None,
+    detail: str = "",
+    bot: Bot | None = None,
+) -> None:
+    try:
+        from app.services.activity_log import log_group
+        actor = message.from_user
+        await log_group(
+            event_type,
+            chat_id=message.chat.id,
+            chat_title=message.chat.title,
+            actor_id=actor.id if actor else None,
+            actor_username=actor.username if actor else None,
+            target_id=target_id,
+            detail=detail,
+            bot=bot,
+        )
+    except Exception:
+        pass
+
+
 async def _log_ban(chat_id: int, user_id: int, by: int | None) -> None:
     async with get_db_context() as session:
         session.add(
@@ -3488,5 +3639,4 @@ async def cmd_scanfrozen(message: Message, bot: Bot):
         except Exception:
             pass
     await message.reply(final, parse_mode=ParseMode.HTML, reply_markup=ok_kb())
-
 

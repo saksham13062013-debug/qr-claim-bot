@@ -28,6 +28,8 @@ async def get_or_create_user(
     if user:
         # Update profile fields if changed
         changed = False
+        old_username = user.username
+        old_first = user.first_name
         if username is not None and user.username != username:
             user.username = username
             changed = True
@@ -40,6 +42,28 @@ async def get_or_create_user(
         user.last_seen_at = now
         if changed:
             user.updated_at = now
+            try:
+                from app.services.activity_log import log_user
+                details = []
+                if old_username != user.username:
+                    details.append(
+                        f"Username: <code>@{old_username or '—'}</code> → "
+                        f"<code>@{user.username or '—'}</code>"
+                    )
+                if old_first != user.first_name:
+                    details.append(
+                        f"Name: <code>{old_first or '—'}</code> → "
+                        f"<code>{user.first_name or '—'}</code>"
+                    )
+                await log_user(
+                    "USER_PROFILE_UPDATE",
+                    telegram_id=telegram_id,
+                    username=user.username,
+                    name=user.first_name,
+                    detail="\n".join(details) if details else "Profile fields updated",
+                )
+            except Exception:
+                pass
         return user
 
     user = User(
@@ -55,6 +79,17 @@ async def get_or_create_user(
     )
     session.add(user)
     await session.flush()
+    try:
+        from app.services.activity_log import log_user
+        await log_user(
+            "USER_JOIN",
+            telegram_id=telegram_id,
+            username=username,
+            name=first_name,
+            detail="New user registered with the bot",
+        )
+    except Exception:
+        pass
     return user
 
 

@@ -58,101 +58,61 @@ def cents_to_usd(cents: int) -> str:
     return f"${cents / 100:.2f}"
 
 async def sending_status(bot: Bot, chat_id: int):
-    """Progressive Sending... then delete when finished. Returns (msg, finish_cb)."""
+    """Smooth Processing animation; finish() deletes the status message."""
     stop = asyncio.Event()
     status = None
     task = None
+    frames = [
+        "<b>Processing</b>  ·",
+        "<b>Processing</b>  ··",
+        "<b>Processing</b>  ···",
+        "<b>Please wait</b>  ·",
+        "<b>Please wait</b>  ··",
+        "<b>Please wait</b>  ···",
+    ]
     try:
-        status = await bot.send_message(chat_id, "<b>Processing</b> ·", parse_mode="HTML")
+        await bot.send_chat_action(chat_id, "typing")
+    except Exception:
+        pass
+    try:
+        status = await bot.send_message(chat_id, frames[0], parse_mode=ParseMode.HTML)
     except Exception:
         status = None
 
     if status is not None:
         async def _animate() -> None:
-            n = 1
+            idx = 0
             while not stop.is_set():
-                n = n % 3 + 1
+                idx = (idx + 1) % len(frames)
                 try:
-                    await status.edit_text("<b>Processing</b> " + ("·" * n), parse_mode="HTML")
+                    await status.edit_text(frames[idx], parse_mode=ParseMode.HTML)
                 except Exception:
                     pass
                 try:
-                    await asyncio.wait_for(stop.wait(), timeout=0.4)
+                    await bot.send_chat_action(chat_id, "typing")
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=0.55)
                 except asyncio.TimeoutError:
-                    continue
+                    pass
 
         task = asyncio.create_task(_animate())
 
-    async def _finish() -> None:
+    async def finish() -> None:
         stop.set()
         if task is not None:
             try:
-                task.cancel()
+                await asyncio.wait_for(task, timeout=1.5)
             except Exception:
-                pass
+                task.cancel()
         if status is not None:
             try:
                 await status.delete()
             except Exception:
                 pass
 
-    return status, _finish
-
-
-
-
-# ---------------------------------------------------------------------------
-# Keyboards – coloured styles (Bot API 9.4 / aiogram 3.20+)
-# ---------------------------------------------------------------------------
-
-def _kb_btn(cfg: dict, key: str) -> KeyboardButton:
-    from app.services import button_config as btn_cfg
-
-    b = cfg.get(key) or btn_cfg.DEFAULT_BUTTONS[key]
-    text = str(b.get("text") or key)[:64]
-    style = b.get("style") or "primary"
-    icon = b.get("icon")
-    # Try premium icon; fall back if API rejects
-    if icon:
-        try:
-            return KeyboardButton(
-                text=text, style=style, icon_custom_emoji_id=str(icon)
-            )
-        except TypeError:
-            pass
-        try:
-            return KeyboardButton(text=text, icon_custom_emoji_id=str(icon))
-        except TypeError:
-            pass
-    try:
-        return KeyboardButton(text=text, style=style)
-    except TypeError:
-        return KeyboardButton(text=text)
-
-
-def _ik_btn(cfg: dict, key: str, **extra) -> InlineKeyboardButton:
-    from app.services import button_config as btn_cfg
-
-    b = cfg.get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {
-        "text": key,
-        "style": "primary",
-    }
-    text = btn_cfg.strip_button_emoji(str(b.get("text") or key)[:64])
-    style = b.get("style") or "primary"
-    icon = b.get("icon")
-    kwargs = {"text": text, **extra}
-    if icon:
-        kwargs["icon_custom_emoji_id"] = str(icon)
-    try:
-        return InlineKeyboardButton(style=style, **kwargs)
-    except TypeError:
-        kwargs.pop("style", None)
-        try:
-            return InlineKeyboardButton(**kwargs)
-        except TypeError:
-            kwargs.pop("icon_custom_emoji_id", None)
-            return InlineKeyboardButton(text=text, **{k: v for k, v in extra.items()})
-
+    return status, finish
 
 
 async def answer_with_menu(target, text: str, *, parse_mode=ParseMode.HTML, extra_kb=None):
@@ -236,7 +196,7 @@ def nav_kb(cfg: dict | None = None) -> InlineKeyboardMarkup:
             ],
             [
                 _ik_btn(c, "help", callback_data="menu:help"),
-                InlineKeyboardButton(text="Home", callback_data="menu:home", style="primary", icon_custom_emoji_id="5807868868886009920"),
+                _ik_btn(c, "home", callback_data="menu:home"),
             ],
         ]
     )
@@ -285,15 +245,13 @@ def claim_flow_kb(code: str, payment_link: str | None = None, cfg: dict | None =
     c = _cfg(cfg)
     rows = []
     if payment_link:
-        rows.append([
-            InlineKeyboardButton(text="Open Link", url=payment_link, style="primary", icon_custom_emoji_id="5260730055880876557")
-        ])
+        rows.append([_ik_btn(c, "open_link", url=payment_link)])
     rows.append([
         _ik_btn(c, "submit_claim", callback_data=f"submit_claim:{code}"),
     ])
     rows.append([
         _ik_btn(c, "cancel", callback_data="cancel_claim"),
-        InlineKeyboardButton(text="Home", callback_data="menu:home", style="primary", icon_custom_emoji_id="5807868868886009920"),
+        _ik_btn(c, "home", callback_data="menu:home"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -332,11 +290,7 @@ def withdraw_cancel_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(
-                    text="Cancel",
-                    callback_data="payout:cancel",
-                    style="danger",  # red
-                )
+                _ik_btn(c, "cancel", callback_data="payout:cancel")
             ]
         ]
     )
@@ -493,8 +447,9 @@ async def _send_already_claimed(
                 claimer_line += f" (<a href=\"https://t.me/{uname}\">@{uname}</a>)"
             buttons.append(
                 [
-                    InlineKeyboardButton(
-                        text="👤 Open claimer profile",
+                    _ik_btn(
+                        _cfg(None),
+                        "open_claimer_profile",
                         url=f"https://t.me/{uname}",
                     )
                 ]
@@ -507,16 +462,8 @@ async def _send_already_claimed(
 
     buttons.append(
         [
-            InlineKeyboardButton(
-                text="Balance",
-                callback_data="menu:balance",
-                style="primary",
-            ),
-            InlineKeyboardButton(
-                text="Help",
-                callback_data="menu:help",
-                style="primary",
-            ),
+            _ik_btn(_cfg(None), "balance", callback_data="menu:balance"),
+            _ik_btn(_cfg(None), "help", callback_data="menu:help"),
         ]
     )
     claimer_kb = InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -759,14 +706,17 @@ async def cmd_start(message: Message, bot: Bot):
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.text)
 async def menu_label_dispatcher(message: Message, state: FSMContext, bot: Bot):
-    """Match customized reply-keyboard labels (private only; never swallow commands)."""
+    """Match customized reply-keyboard labels (private only)."""
     if await state.get_state():
         raise SkipHandler()
     text = (message.text or "").strip()
     if not text or text.startswith("/"):
         raise SkipHandler()
     from app.services import button_config as btn_cfg
-    cfg = await load_btn_cfg()
+    try:
+        cfg = await load_btn_cfg()
+    except Exception:
+        cfg = btn_cfg.DEFAULT_BUTTONS
     key = None
     norm = btn_cfg.strip_button_emoji(text).strip().lower()
     for k in (
@@ -778,12 +728,14 @@ async def menu_label_dispatcher(message: Message, state: FSMContext, bot: Bot):
         "support",
         "help",
     ):
-        label = btn_cfg.strip_button_emoji((cfg.get(k) or {}).get("text") or "").strip()
-        if text == label or norm == label.lower():
+        raw = ((cfg.get(k) or {}).get("text") or (btn_cfg.DEFAULT_BUTTONS.get(k) or {}).get("text") or "")
+        label = btn_cfg.strip_button_emoji(str(raw)).strip()
+        if not label:
+            continue
+        if text == label or norm == label.lower() or norm == label.lower().replace("  ", " "):
             key = k
             break
-        # partial: custom label contains or equals without spaces
-        if label and (norm == label.lower().replace("  ", " ") or norm.replace(" ", "") == label.lower().replace(" ", "")):
+        if norm.replace(" ", "") == label.lower().replace(" ", ""):
             key = k
             break
     if not key:
@@ -801,21 +753,20 @@ async def menu_label_dispatcher(message: Message, state: FSMContext, bot: Bot):
         key = mapping.get(norm)
     if not key:
         raise SkipHandler()
-    # Delegate
     if key == "how_to_claim":
         await how_to_claim(message, bot)
     elif key == "balance":
         await balance_cmd(message, bot)
-    elif key == "history":
-        await tx_history(message, bot)
     elif key == "my_claims":
         await my_claims(message, bot)
+    elif key == "withdraw":
+        await withdraw_start(message, bot)
+    elif key == "history":
+        await tx_history(message, bot)
+    elif key == "support":
+        await support_start(message, bot)
     elif key == "help":
         await help_cmd(message, bot)
-    elif key == "withdraw":
-        await withdraw_start(message, state, bot)
-    elif key == "support":
-        await support_start(message, state, bot)
 
 
 
@@ -877,16 +828,8 @@ async def balance_cmd(event: Message | CallbackQuery, bot: Bot):
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
-                    InlineKeyboardButton(
-                        text="Withdraw",
-                        callback_data="menu:withdraw",
-                        style="success",
-                    ),
-                    InlineKeyboardButton(
-                        text="History",
-                        callback_data="menu:history",
-                        style="primary",
-                    ),
+                    _ik_btn(c, "withdraw", callback_data="menu:withdraw"),
+                    _ik_btn(c, "history", callback_data="menu:history"),
                 ]
             ]
         )
@@ -969,23 +912,15 @@ async def my_claims(event: Message | CallbackQuery, bot: Bot):
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Help", "❓ Help"}))
 async def help_cmd(message: Message, bot: Bot):
-    await message.answer(
-        "<b>Help</b>\n\n"
-        "• <b>How to Claim</b> — step-by-step guide\n"
-        "• <b>Balance</b> — wallet balance and pending funds\n"
-        "• <b>My Claims</b> — status of your reward claims\n"
-        "• <b>Withdraw</b> — request payout via UPI or Binance\n"
-        "• <b>History</b> — recent wallet transactions\n"
-        "• <b>Support</b> — message the admin team\n\n"
-        "Rewards are sent as private messages. Only one user can claim each QR.",
-        parse_mode=ParseMode.HTML,
-        reply_markup=nav_kb(),
-    )
+    cfg = await load_btn_cfg()
+    async with get_db_context() as session:
+        text = await msg_tpl.get_template(session, "msg_help")
+    try:
+        await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb(cfg))
+    except Exception:
+        await message.answer(text, reply_markup=nav_kb(cfg))
 
 
-# ---------------------------------------------------------------------------
-# Withdraw: amount → UPI / Binance → details
-# ---------------------------------------------------------------------------
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Withdraw", "💸 Withdraw"}))
 @router.callback_query(F.data == "menu:withdraw")
@@ -994,16 +929,19 @@ async def withdraw_start(event: Message | CallbackQuery, state: FSMContext, bot:
     chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
     if isinstance(event, CallbackQuery):
         await event.answer()
+
+    async def _reply(text: str, kb=None) -> None:
+        if isinstance(event, CallbackQuery):
+            await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        else:
+            await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
     async with get_db_context() as session:
         wd_on = await settings_service.get_setting_bool(
             session, "withdrawals_enabled", True
         )
         if not wd_on:
-            text = "Withdrawals are temporarily disabled. Please try again later."
-            if isinstance(event, CallbackQuery):
-                await event.message.answer(text)
-            else:
-                await event.answer(text)
+            await _reply("<b>Withdrawals disabled</b>\nPlease try again later.")
             return
         user = await user_service.get_or_create_user(
             session,
@@ -1018,23 +956,41 @@ async def withdraw_start(event: Message | CallbackQuery, state: FSMContext, bot:
         max_c = await settings_service.get_setting_int(
             session, "max_withdrawal_cents", settings.max_withdrawal_cents
         )
+        bal = int(user.balance_cents or 0)
+        # Block zero / below-minimum balance — do not enter withdraw FSM
+        if bal <= 0:
+            cfg = await load_btn_cfg()
+            await _reply(
+                f"<b>Insufficient balance</b>\n\n"
+                f"Your balance is <b>{cents_to_usd(0)}</b>.\n"
+                f"Claim and get rewards approved before withdrawing.",
+                nav_kb(cfg),
+            )
+            return
+        if bal < min_c:
+            cfg = await load_btn_cfg()
+            await _reply(
+                f"<b>Balance too low</b>\n\n"
+                f"Balance: <b>{cents_to_usd(bal)}</b>\n"
+                f"Minimum withdrawal: <b>{cents_to_usd(min_c)}</b>\n\n"
+                f"Earn more rewards before requesting a payout.",
+                nav_kb(cfg),
+            )
+            return
         text = await msg_tpl.get_rendered(
             session,
             "msg_withdraw_start",
-            balance=cents_to_usd(user.balance_cents),
+            balance=cents_to_usd(bal),
             min_amount=cents_to_usd(min_c),
             max_amount=cents_to_usd(max_c),
         )
-        text = text + "\n\nSend the amount in USD (example: <code>5.00</code>).\nOr tap <b>Cancel</b> below to exit."
-        if isinstance(event, CallbackQuery):
-            await event.message.answer(
-                text, parse_mode=ParseMode.HTML, reply_markup=withdraw_cancel_kb()
-            )
-        else:
-            await event.answer(
-                text, parse_mode=ParseMode.HTML, reply_markup=withdraw_cancel_kb()
-            )
-    await state.set_state(WithdrawStates.waiting_amount)
+        text = (
+            text
+            + "\n\nSend the amount in USD (example: <code>5.00</code>)."
+            + "\nOr tap <b>Cancel</b> below to exit."
+        )
+        await _reply(text, withdraw_cancel_kb())
+        await state.set_state(WithdrawStates.waiting_amount)
 
 
 @router.message(WithdrawStates.waiting_amount)
@@ -1051,6 +1007,44 @@ async def withdraw_amount(message: Message, state: FSMContext, bot: Bot):
         )
         return
     amount_cents = int(round(amount * 100))
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+            last_name=message.from_user.last_name,
+        )
+        min_c = await settings_service.get_setting_int(
+            session, "min_withdrawal_cents", settings.min_withdrawal_cents
+        )
+        max_c = await settings_service.get_setting_int(
+            session, "max_withdrawal_cents", settings.max_withdrawal_cents
+        )
+        bal = int(user.balance_cents or 0)
+        if amount_cents > bal:
+            await message.answer(
+                f"<b>Insufficient balance</b>\n\n"
+                f"You asked for <b>{cents_to_usd(amount_cents)}</b> but have "
+                f"<b>{cents_to_usd(bal)}</b>.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=withdraw_cancel_kb(),
+            )
+            return
+        if amount_cents < min_c:
+            await message.answer(
+                f"Minimum withdrawal is <b>{cents_to_usd(min_c)}</b>.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=withdraw_cancel_kb(),
+            )
+            return
+        if amount_cents > max_c:
+            await message.answer(
+                f"Maximum withdrawal is <b>{cents_to_usd(max_c)}</b>.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=withdraw_cancel_kb(),
+            )
+            return
     await state.update_data(amount_cents=amount_cents)
     await message.answer(
         f"<b>Payout method</b>\n\n"
@@ -1124,6 +1118,22 @@ async def withdraw_payout_details(message: Message, state: FSMContext, bot: Bot)
                 payout_method=method,
                 payout_details=details[:255],
             )
+
+            try:
+                from app.services.activity_log import log_withdraw
+                await log_withdraw(
+                    "WITHDRAW_REQUEST",
+                    telegram_id=message.from_user.id,
+                    username=message.from_user.username,
+                    name=message.from_user.first_name,
+                    amount=cents_to_usd(amount_cents),
+                    method=str(method or ""),
+                    details=str(details or ""),
+                    withdrawal_id=getattr(w, "id", None),
+                    bot=bot,
+                )
+            except Exception:
+                pass
             await message.answer(
                 f"<b>Withdrawal submitted</b>\n\n"
                 f"Amount: <b>{cents_to_usd(w.amount_cents)}</b>\n"
@@ -1176,11 +1186,7 @@ async def support_start(message: Message, state: FSMContext, bot: Bot):
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [
-                    InlineKeyboardButton(
-                        text="Cancel",
-                        callback_data="support:cancel",
-                        style="danger",
-                    )
+                    _ik_btn(c, "cancel", callback_data="support:cancel")
                 ]
             ]
         ),
@@ -1191,7 +1197,9 @@ async def support_start(message: Message, state: FSMContext, bot: Bot):
 async def support_cancel(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.answer("Cancelled")
-    await callback.message.answer("Support cancelled.", reply_markup=main_menu_kb(await load_btn_cfg()))
+    async with get_db_context() as _s:
+        _t = await msg_tpl.get_template(_s, "msg_support_cancelled")
+    await callback.message.answer(_t, parse_mode=ParseMode.HTML, reply_markup=main_menu_kb(await load_btn_cfg()))
 
 
 @router.message(SupportStates.waiting_message)
@@ -1429,7 +1437,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                     return
                 if err == "QR_EXPIRED":
                     await bot.send_message(
-                        chat_id, f"{pe('clock')} This QR has expired.", reply_markup=nav_kb()
+                        chat_id,
                     )
                     return
                 if err == "QR_NOT_FOUND":
@@ -1602,9 +1610,9 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
                 elif err == "QR_NOT_FOUND":
                     await bot.send_message(chat_id, f"{pe('cross')} Invalid or unknown QR code.")
                 elif err == "QR_EXPIRED":
-                    await bot.send_message(
-                        chat_id, f"{pe('clock')} This QR has expired.", reply_markup=nav_kb()
-                    )
+                    async with get_db_context() as _s:
+                        _t = await msg_tpl.get_template(_s, "msg_qr_expired")
+                    await bot.send_message(chat_id, _t, parse_mode=ParseMode.HTML, reply_markup=nav_kb())
                 elif err.startswith("QR_"):
                     await bot.send_message(
                         chat_id,
@@ -1734,11 +1742,7 @@ async def cmd_web_admin(message: Message):
 
         mini = [
             [
-                InlineKeyboardButton(
-                    text="Open Mini App",
-                    web_app=WebAppInfo(url=login_url),
-                    style="primary",
-                )
+                _ik_btn(_cfg(None), "open_mini_app", web_app=WebAppInfo(url=login_url))
             ]
         ]
     except Exception:
@@ -1746,19 +1750,11 @@ async def cmd_web_admin(message: Message):
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(
-                    text="Open Admin Panel",
-                    url=admin_url,
-                    style="success",
-                )
+                _ik_btn(_cfg(None), "open_admin_panel", url=admin_url)
             ],
             *mini,
             [
-                InlineKeyboardButton(
-                    text="Login page",
-                    url=login_url,
-                    style="primary",
-                )
+                _ik_btn(_cfg(None), "login_page", url=login_url)
             ],
         ]
     )
@@ -1845,11 +1841,7 @@ async def cmd_scanner(message: Message):
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
-                    InlineKeyboardButton(
-                        text="Open Scanner",
-                        url=url,
-                        style="success",
-                    )
+                    _ik_btn(_cfg(None), "open_scanner", url=url)
                 ]
             ]
         )

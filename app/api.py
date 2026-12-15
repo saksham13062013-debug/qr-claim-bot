@@ -795,6 +795,23 @@ async def approve_claim(
         await session.commit()
     except ValueError as e:
         raise HTTPException(400, str(e))
+    try:
+        from app.services.activity_log import log_admin, log_claim
+        await log_admin(
+            "ADMIN_CLAIM_APPROVE",
+            admin_id=admin.id,
+            admin_username=getattr(admin, "username", None),
+            target=f"claim #{claim_id}",
+            detail=f"Status: {claim.status.value}",
+        )
+        await log_claim(
+            "CLAIM_APPROVED",
+            claim_id=claim.id,
+            code=str(claim.qr_code_id),
+            reward=str(claim.reward_cents),
+        )
+    except Exception:
+        pass
     return {"ok": True, "status": claim.status.value}
 
 
@@ -917,6 +934,17 @@ async def pay_withdrawal(
             session, wid, admin.id, body.payment_reference
         )
         await session.commit()
+        try:
+            from app.services.activity_log import log_withdraw
+            await log_withdraw(
+                "WITHDRAW_PAID",
+                withdrawal_id=w.id,
+                amount=str(w.amount_cents),
+                method=str(getattr(w, "payout_method", "") or ""),
+                admin=getattr(admin, "username", "") or str(admin.id),
+            )
+        except Exception:
+            pass
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "status": w.status.value}
@@ -1690,6 +1718,7 @@ async def list_bot_buttons(
         items.append({
             "key": key,
             "label": btn_cfg.BUTTON_LABELS_HUMAN.get(key, key),
+            "category": getattr(btn_cfg, "BUTTON_CATEGORIES", {}).get(key, "Other"),
             "text": meta.get("text") or key,
             "style": meta.get("style") or "primary",
             "icon": meta.get("icon") or None,

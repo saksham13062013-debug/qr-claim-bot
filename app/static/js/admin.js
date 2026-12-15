@@ -1915,34 +1915,49 @@ async function renderButtons() {
   `;
   const data = await api("/admin/bot-buttons");
   const items = data.items || [];
+  const cats = {};
+  items.forEach(it => {
+    const c = it.category || "Other";
+    if (!cats[c]) cats[c] = [];
+    cats[c].push(it);
+  });
+  const catOrder = ["Reply menu", "Inline · Claim", "Inline · Force join", "Inline · Withdraw", "Inline · Nav", "Inline · Tools", "Group", "Other"];
+  const ordered = catOrder.filter(c => cats[c]).concat(Object.keys(cats).filter(c => !catOrder.includes(c)));
+  let tables = ordered.map(cat => `
+    <h4 style="margin:1.25rem 0 0.5rem">${escapeHtml(cat)}</h4>
+    <div class="table-wrap"><table class="table"><thead><tr>
+      <th>Button</th><th>Label text</th><th>Style</th><th>Premium icon id</th><th></th>
+    </tr></thead><tbody>
+      ${cats[cat].map(it => `
+        <tr>
+          <td><b>${escapeHtml(it.label)}</b><br><code style="font-size:0.75rem">${escapeHtml(it.key)}</code></td>
+          <td><b>${escapeHtml(it.text)}</b></td>
+          <td><span class="badge">${escapeHtml(it.style)}</span></td>
+          <td style="font-size:0.75rem">${it.icon ? `<code>${escapeHtml(it.icon)}</code>` : "<span class=muted>—</span>"}</td>
+          <td><button type="button" class="btn btn-sm btn-primary" data-btn-key="${it.key}" onclick="event.preventDefault();editBotButton(this.dataset.btnKey)">Edit</button></td>
+        </tr>`).join("")}
+    </tbody></table></div>
+  `).join("");
   document.getElementById("content").innerHTML = `
     <div class="card anim-fade">
-      <h3 style="margin-top:0">User bot button labels</h3>
+      <h3 style="margin-top:0">Button labels (reply + inline)</h3>
       <p class="muted">
-        These labels appear on the Telegram reply keyboard and inline buttons.
-        Text should be <b>plain</b> (no normal emoji). Premium icon = numeric
-        <code>icon_custom_emoji_id</code> from Telegram <code>/eid</code>.
-        After save, open Telegram bot and send <code>/start</code> once — Telegram keeps the old keyboard until a new one is sent.
+        Edit <b>every</b> user-facing button: main menu (reply keyboard) and inline buttons
+        (CLAIM QR, Submit, Open Link, Home, Cancel, UPI, …).
+        <b>Label text:</b> plain text (no unicode emoji required).<br>
+        <b>Premium icon id:</b> Telegram custom emoji id — in any chat send a premium emoji then <code>/eid</code> (bot replies with id), paste here.<br>
+        Applies to reply keyboard, inline buttons, and <b>Group help</b> category buttons.<br>
+        After save: send <code>/start</code> once (reply menu). Inline / group-help update on next open.
       </p>
-      <div class="table-wrap"><table class="table"><thead><tr>
-        <th>Button</th><th>Label</th><th>Style</th><th>Icon id</th><th></th>
-      </tr></thead><tbody>
-        ${items.map(it => `
-          <tr>
-            <td><b>${escapeHtml(it.label)}</b><br><code style="font-size:0.75rem">${escapeHtml(it.key)}</code></td>
-            <td>${escapeHtml(it.text)}</td>
-            <td><span class="badge">${escapeHtml(it.style)}</span></td>
-            <td style="font-size:0.75rem">${it.icon ? `<code>${escapeHtml(it.icon)}</code>` : "<span class=muted>—</span>"}</td>
-            <td><button class="btn btn-sm btn-primary" onclick="editBotButton('${it.key}')">Edit</button></td>
-          </tr>`).join("")}
-      </tbody></table></div>
+      ${tables}
     </div>`;
 }
 
-async function editBotButton(key) {
+window.editBotButton = async function editBotButton(key) {
+  try {
   const data = await api("/admin/bot-buttons");
   const it = (data.items || []).find(x => x.key === key);
-  if (!it) return;
+  if (!it) { toast("Button not found: " + key, "error"); return; }
   openModal("Edit button: " + it.label, `
     <p class="muted" style="font-size:0.8rem">Key: <code>${escapeHtml(key)}</code></p>
     <div class="form-group">
@@ -1958,8 +1973,9 @@ async function editBotButton(key) {
       </select>
     </div>
     <div class="form-group">
-      <label>Premium icon emoji id (optional)</label>
-      <input type="text" id="btnIcon" placeholder="e.g. 5920052658743283381" value="${escapeHtml(it.icon || "")}" />
+      <label>Premium icon emoji id + button colour above</label>
+      <input type="text" id="btnIcon" placeholder="Paste Telegram premium emoji id" value="${escapeHtml(it.icon || "")}" />
+      <p class="muted" style="font-size:0.75rem;margin-top:6px">Get id: send premium emoji in Telegram → <code>/eid</code>. Colours: Blue / Green / Red via Style.</p>
       <p class="muted" style="font-size:0.75rem;margin:0.35rem 0 0">Telegram /eid on a pack emoji · leave empty to clear</p>
     </div>
   `, `
@@ -1968,7 +1984,7 @@ async function editBotButton(key) {
   `);
 }
 
-async function saveBotButton(key) {
+window.saveBotButton = async function saveBotButton(key) {
   const text = (document.getElementById("btnText").value || "").trim();
   const style = document.getElementById("btnStyle").value;
   const iconRaw = (document.getElementById("btnIcon").value || "").trim();
@@ -1985,7 +2001,7 @@ async function saveBotButton(key) {
   } catch (e) { toast(e.message, "error"); }
 }
 
-async function resetAllButtons() {
+window.resetAllButtons = async function resetAllButtons() {
   if (!confirm("Reset ALL button labels and icons to defaults?")) return;
   try {
     await api("/admin/bot-buttons/reset-all", { method: "POST" });
@@ -2049,7 +2065,7 @@ async function renderMessages() {
     </div>`;
 }
 
-async function editMsgTpl(key) {
+window.editMsgTpl = async function editMsgTpl(key) {
   const data = await api("/admin/message-templates");
   const it = (data.items || []).find(x => x.key === key);
   if (!it) return;

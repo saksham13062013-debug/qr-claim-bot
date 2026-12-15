@@ -619,6 +619,7 @@ class GroupChatSettings(Base):
     antiflood: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     captcha: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     antichannel: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    antinsfw: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     lock_links: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     lock_forward: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     stickers_restricted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
