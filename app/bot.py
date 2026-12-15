@@ -867,25 +867,31 @@ async def how_to_claim(event: Message | CallbackQuery, bot: Bot):
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Balance", "Wallet", "💼 Balance"}))
 @router.callback_query(F.data == "menu:balance")
 async def balance_cmd(event: Message | CallbackQuery, bot: Bot):
-    user_obj = event.from_user if isinstance(event, CallbackQuery) else event.from_user
-    chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+    user_obj = event.from_user
+    if user_obj is None:
+        return
     if isinstance(event, CallbackQuery):
-        await event.answer()
-    async with get_db_context() as session:
-        user = await user_service.get_or_create_user(
-            session,
-            telegram_id=user_obj.id,
-            username=user_obj.username,
-            first_name=user_obj.first_name,
-            last_name=user_obj.last_name,
-        )
-        text = await msg_tpl.get_rendered(
-            session,
-            "msg_balance",
-            balance=cents_to_usd(user.balance_cents),
-            pending=cents_to_usd(int(user.pending_cents or 0)),
-            total_earned=cents_to_usd(user.total_earned_cents),
-        )
+        try:
+            await event.answer()
+        except Exception:
+            pass
+    c = await load_btn_cfg()
+    try:
+        async with get_db_context() as session:
+            user = await user_service.get_or_create_user(
+                session,
+                telegram_id=user_obj.id,
+                username=user_obj.username,
+                first_name=user_obj.first_name,
+                last_name=user_obj.last_name,
+            )
+            text = await msg_tpl.get_rendered(
+                session,
+                "msg_balance",
+                balance=cents_to_usd(user.balance_cents),
+                pending=cents_to_usd(int(user.pending_cents or 0)),
+                total_earned=cents_to_usd(user.total_earned_cents),
+            )
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
@@ -894,10 +900,17 @@ async def balance_cmd(event: Message | CallbackQuery, bot: Bot):
                 ]
             ]
         )
-        if isinstance(event, CallbackQuery):
+        if isinstance(event, CallbackQuery) and event.message:
             await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
-        else:
+        elif isinstance(event, Message):
             await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception:
+        logger.exception("balance_cmd failed")
+        try:
+            chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+            await bot.send_message(chat_id, "Could not load balance. Please try again.")
+        except Exception:
+            pass
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"History", "Transaction History", "📜 History"}))
@@ -1237,22 +1250,42 @@ async def withdraw_payout_details(message: Message, state: FSMContext, bot: Bot)
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Support", "🆘 Support"}))
 @router.message(Command("support"))
-async def support_start(message: Message, state: FSMContext, bot: Bot):
-    await state.set_state(SupportStates.waiting_message)
-    async with get_db_context() as session:
-        text = await msg_tpl.get_template(session, "msg_support_start")
-    await message.answer(
-        text,
-        parse_mode=ParseMode.HTML,
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    _ik_btn(c, "cancel", callback_data="support:cancel")
-                ]
-            ]
-        ),
-    )
+async def support_start(event: Message | CallbackQuery, state: FSMContext, bot: Bot):
+    """Open support prompt (reply keyboard or callback)."""
+    user_obj = event.from_user
+    if user_obj is None:
+        return
+    if isinstance(event, CallbackQuery):
+        try:
+            await event.answer()
+        except Exception:
+            pass
+    c = await load_btn_cfg()
+    try:
+        await state.set_state(SupportStates.waiting_message)
+        async with get_db_context() as session:
+            text = await msg_tpl.get_template(session, "msg_support_start")
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[[_ik_btn(c, "cancel", callback_data="support:cancel")]]
+        )
+        if isinstance(event, CallbackQuery) and event.message:
+            await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        elif isinstance(event, Message):
+            await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception:
+        logger.exception("support_start failed")
+        try:
+            chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+            await bot.send_message(chat_id, "Could not open support. Please try again.")
+        except Exception:
+            pass
 
+
+
+
+@router.callback_query(F.data == "menu:support")
+async def menu_support_cb(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    await support_start(callback, state, bot)
 
 @router.callback_query(F.data == "support:cancel")
 async def support_cancel(callback: CallbackQuery, state: FSMContext):
