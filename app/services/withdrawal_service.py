@@ -33,12 +33,23 @@ async def create_withdrawal(
     payout_method: Optional[str] = None,
     payout_details: Optional[str] = None,
 ) -> Withdrawal:
-    if amount_cents < settings.min_withdrawal_cents:
-        raise ValueError(f"MINIMUM_WITHDRAWAL_{settings.min_withdrawal_cents}")
-    if amount_cents > settings.max_withdrawal_cents:
-        raise ValueError(f"MAXIMUM_WITHDRAWAL_{settings.max_withdrawal_cents}")
+    # Min/max from admin panel DB settings (not hardcoded env)
+    from app.services import settings_service as _ss
+
+    min_c = await _ss.get_setting_int(session, "min_withdrawal_cents", 0)
+    max_c = await _ss.get_setting_int(
+        session, "max_withdrawal_cents", settings.max_withdrawal_cents
+    )
+    if min_c < 0:
+        min_c = 0
+    if max_c <= 0:
+        max_c = settings.max_withdrawal_cents
     if amount_cents <= 0:
         raise ValueError("INVALID_AMOUNT")
+    if amount_cents < min_c:
+        raise ValueError(f"MINIMUM_WITHDRAWAL_{min_c}")
+    if amount_cents > max_c:
+        raise ValueError(f"MAXIMUM_WITHDRAWAL_{max_c}")
 
     result = await session.execute(
         select(User).where(User.id == user_id).with_for_update()

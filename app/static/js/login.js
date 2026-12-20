@@ -22,7 +22,9 @@ document.getElementById("loginForm").addEventListener("submit", async (e) => {
     });
     const data = await res.json();
     if (!res.ok) {
-      errorEl.textContent = data.detail || "Invalid username or password";
+      errorEl.textContent = (typeof data.detail === "string" ? data.detail : null)
+        || (Array.isArray(data.detail) ? data.detail.map(d => d.msg || d).join("; ") : null)
+        || data.message || "Invalid username or password";
       errorEl.classList.remove("hidden");
       btn.disabled = false;
       btnText.classList.remove("hidden");

@@ -631,16 +631,27 @@ def parse_duration(text: str) -> Optional[timedelta]:
 
 @router.message(Command("grouphelp", "modhelp", "ghelp"))
 async def cmd_grouphelp(message: Message, bot: Bot):
-    if not await require_admin(message, bot):
-        return
-    await _typing(bot, _cid(message))
+    """Group help menu — private always; group for admins."""
+    try:
+        if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            if not await require_admin(message, bot):
+                return
+    except Exception:
+        pass
+    try:
+        await _typing(bot, _cid(message))
+    except Exception:
+        pass
     extra = ""
-    if message.chat.type == ChatType.PRIVATE:
-        cid = _CONNECTED_CHATS.get(message.from_user.id) if message.from_user else None
+    if message.chat.type == ChatType.PRIVATE and message.from_user:
+        cid = _CONNECTED_CHATS.get(message.from_user.id)
         if cid:
             extra = f"\n\n{pe('plug')} Connected: <code>{cid}</code>"
         else:
-            extra = f"\n\n{pe('spark')} Tip: <code>/connect -100…</code> to control a group from DM."
+            extra = (
+                f"\n\n{pe('spark')} Tip: <code>/connect -100…</code> "
+                f"to control a group from DM."
+            )
     cfg = None
     try:
         from app.services import button_config as btn_cfg
@@ -648,11 +659,15 @@ async def cmd_grouphelp(message: Message, bot: Bot):
             cfg = await btn_cfg.get_all_buttons(session)
     except Exception:
         cfg = None
-    await message.reply(
-        HELP_SECTIONS["home"] + extra,
-        parse_mode=ParseMode.HTML,
-        reply_markup=help_keyboard("home", cfg),
-    )
+    text = HELP_SECTIONS.get("home", "<b>Group Management</b>") + extra
+    kb = help_keyboard("home", cfg)
+    try:
+        await message.reply(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception:
+        try:
+            await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        except Exception:
+            await message.answer("Group help. Use the buttons below.", reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("ghelp:"))
@@ -1962,6 +1977,8 @@ async def on_leave(message: Message, bot: Bot):
 async def group_text_guards(message: Message, bot: Bot):
     """Antilink, blacklist, filters, #notes — groups only (never swallow private /start)."""
     if not message.from_user or not message.text:
+        return
+    if message.text.startswith("/"):
         return
     # Skip admins for restrictions
     is_admin = await _is_group_admin(bot, _cid(message), message.from_user.id)

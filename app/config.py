@@ -59,7 +59,7 @@ class Settings(BaseSettings):
 
     # Defaults
     default_reward_usd: float = 0.50
-    min_withdrawal_usd: float = 5.0
+    min_withdrawal_usd: float = 0.0
     max_withdrawal_usd: float = 1000.0
     force_join_enabled: bool = True
     claim_approval_required: bool = True

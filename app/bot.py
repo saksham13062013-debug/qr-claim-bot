@@ -1025,7 +1025,7 @@ async def withdraw_start(event: Message | CallbackQuery, state: FSMContext, bot:
             last_name=user_obj.last_name,
         )
         min_c = await settings_service.get_setting_int(
-            session, "min_withdrawal_cents", settings.min_withdrawal_cents
+            session, "min_withdrawal_cents", 0
         )
         max_c = await settings_service.get_setting_int(
             session, "max_withdrawal_cents", settings.max_withdrawal_cents
@@ -1090,7 +1090,7 @@ async def withdraw_amount(message: Message, state: FSMContext, bot: Bot):
             last_name=message.from_user.last_name,
         )
         min_c = await settings_service.get_setting_int(
-            session, "min_withdrawal_cents", settings.min_withdrawal_cents
+            session, "min_withdrawal_cents", 0
         )
         max_c = await settings_service.get_setting_int(
             session, "max_withdrawal_cents", settings.max_withdrawal_cents

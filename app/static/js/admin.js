@@ -22,24 +22,38 @@ async function api(path, opts = {}) {
   const token = localStorage.getItem("access_token");
   if (token) headers["Authorization"] = "Bearer " + token;
 
-  const res = await fetch(API + path, {
-    ...opts,
-    headers,
-    credentials: "include",
-    body:
-      opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)
-        ? JSON.stringify(opts.body)
-        : opts.body,
-  });
+  let res;
+  try {
+    res = await fetch(API + path, {
+      ...opts,
+      headers,
+      credentials: "include",
+      body:
+        opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)
+          ? JSON.stringify(opts.body)
+          : opts.body,
+    });
+  } catch (netErr) {
+    throw new Error("Network error — is the server running?");
+  }
 
   if (res.status === 401) {
-    localStorage.clear();
-    window.location.href = "/";
-    throw new Error("Unauthorized");
+    localStorage.removeItem("access_token");
+    localStorage.removeItem("csrf_token");
+    // Soft redirect only when not already on login
+    if (!window.location.pathname.endsWith("/") && window.location.pathname !== "/login") {
+      window.location.href = "/";
+    }
+    throw new Error("Session expired — please log in again");
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    let msg = data.message || `Error ${res.status}`;
+    let msg = data.message || data.detail || `Error ${res.status}`;
+    if (Array.isArray(data.detail)) {
+      msg = data.detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
+    } else if (typeof data.detail === "string") {
+      msg = data.detail;
+    }
     if (typeof data.detail === "string") msg = data.detail;
     else if (Array.isArray(data.detail)) {
       msg = data.detail.map((d) => d.msg || JSON.stringify(d)).join("; ");
@@ -278,6 +292,7 @@ const PAGE_META = {
 
 function navigate(page) {
   currentPage = page;
+  try { location.hash = page; } catch (e) {}
   offset = 0;
   destroyCharts();
   document.querySelectorAll(".nav-item").forEach((n) =>
@@ -393,7 +408,23 @@ async function renderDashboard() {
     bw.classList.remove("hidden");
   } else bw.classList.add("hidden");
 
+  const pendingClaims = s.pending_claims || 0;
+  const pendingWd = s.pending_withdrawals || 0;
   document.getElementById("content").innerHTML = `
+    <div class="card anim-fade" style="margin-bottom:1rem">
+      <div style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;justify-content:space-between">
+        <div>
+          <strong>Ops queue</strong>
+          <span class="muted"> · Pending claims: <b>${pendingClaims}</b> · Pending withdrawals: <b>${pendingWd}</b></span>
+        </div>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+          <button type="button" class="btn btn-sm btn-primary" onclick="navigate('claims')">Review claims</button>
+          <button type="button" class="btn btn-sm btn-success" onclick="navigate('withdrawals')">Pay withdrawals</button>
+          <button type="button" class="btn btn-sm btn-outline" onclick="navigate('qrs')">QR codes</button>
+          <button type="button" class="btn btn-sm btn-outline" onclick="navigate('broadcast')">Broadcast</button>
+        </div>
+      </div>
+    </div>
     <div class="cards anim-fade">
       <div class="stat-card">
         <div class="stat-icon">👥</div>
@@ -1112,6 +1143,9 @@ async function renderSettings() {
           <label class="form-check"><input type="checkbox" id="sMaint" ${s.maintenance_mode?"checked":""} /> Maintenance Mode</label>
         </div>
         <div class="form-group">
+          <label class="form-check"><input type="checkbox" id="sWdEnabled" ${s.withdrawals_enabled!==false?"checked":""} /> Withdrawals Enabled</label>
+        </div>
+        <div class="form-group">
           <label class="form-check"><input type="checkbox" id="sAutoApprove" ${s.auto_approve_enabled?"checked":""} /> Auto-approve claims</label>
         </div>
         <div class="form-group">
@@ -1149,7 +1183,8 @@ async function renderSettings() {
           qr_default_expiry_hours: parseInt(document.getElementById("sExpiry").value, 10),
           force_join_enabled: document.getElementById("sForce").checked,
           claim_approval_required: document.getElementById("sApproval").checked,
-          maintenance_mode: document.getElementById("sMaint").checked,
+          withdrawals_enabled: document.getElementById('sWdEnabled')?.checked,
+        maintenance_mode: document.getElementById("sMaint").checked,
           auto_approve_enabled: document.getElementById("sAutoApprove").checked,
           auto_approve_max_usd: parseFloat(document.getElementById("sAutoMax").value),
           claims_enabled: document.getElementById("sClaims").checked,
@@ -1269,19 +1304,27 @@ function pagination(total) {
 
 (async function init() {
   try {
+    // Require token OR cookie session
+    if (!localStorage.getItem("access_token")) {
+      // still try /auth/me via cookie
+    }
     const me = await api("/auth/me");
     adminRole = me.role;
     adminUsername = me.username;
     localStorage.setItem("admin_role", me.role);
     localStorage.setItem("admin_username", me.username);
 
-    document.getElementById("adminName").textContent = me.username;
-    document.getElementById("adminRole").textContent = me.role;
-    document.getElementById("adminAvatar").textContent =
-      (me.username || "A").charAt(0).toUpperCase();
+    const nameEl = document.getElementById("adminName");
+    const roleEl = document.getElementById("adminRole");
+    const avEl = document.getElementById("adminAvatar");
+    if (nameEl) nameEl.textContent = me.username;
+    if (roleEl) roleEl.textContent = me.role;
+    if (avEl) avEl.textContent = (me.username || "A").charAt(0).toUpperCase();
 
     applyTheme(PREFS.theme);
-    navigate("dashboard");
+    // Hash routing
+    const hashPage = (location.hash || "#dashboard").replace("#", "") || "dashboard";
+    navigate(hashPage);
 
     const themeBtn = document.getElementById("themeToggle");
     const soundBtn = document.getElementById("soundToggle");
@@ -1911,7 +1954,7 @@ async function doChannelBroadcast() {
 /* ---------- Button labels (all bot UI buttons) ---------- */
 async function renderButtons() {
   document.getElementById("topbarActions").innerHTML = `
-    <button class="btn btn-outline btn-sm" onclick="resetAllButtons()">Reset all to defaults</button>
+    <button class="btn btn-outline btn-sm" onclick="resetAllButtons()">Reset all to defaults (premium icons)</button>
   `;
   const data = await api("/admin/bot-buttons");
   const items = data.items || [];
@@ -1982,6 +2025,10 @@ window.editBotButton = async function editBotButton(key) {
     <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
     <button class="btn btn-primary" onclick="saveBotButton('${key}')">Save</button>
   `);
+  } catch (err) {
+    console.error(err);
+    toast((err && err.message) || "Failed to open button editor", "error");
+  }
 }
 
 window.saveBotButton = async function saveBotButton(key) {

@@ -12,189 +12,188 @@ from app.services.settings_service import get_setting, set_setting
 
 DEFAULT_TEMPLATES: dict[str, str] = {
     "msg_welcome": (
-        f"<b>Welcome, {{name}}!</b>\n\n"
+        f"{pe('wave')} <b>Welcome, {{name}}!</b>\n\n"
         f"{{welcome_body}}\n\n"
-        f"Use the menu below to get started."
+        f"{pe('spark')} Use the menu below to get started."
     ),
     "msg_welcome_body": (
-        f"Claim exclusive one-time QR rewards\n"
-        f"Track your balance and withdraw easily\n\n"
+        f"{pe('diamond')} Claim exclusive one-time QR rewards\n"
+        f"{pe('money')} Track your balance and withdraw easily\n\n"
         f"<b>How it works</b>\n"
-        f"1. Join required channels (if asked)\n"
-        f"2. Tap <b>CLAIM QR</b> on a reward\n"
-        f"3. Submit your claim\n"
-        f"4. Get paid after approval\n"
-        f"5. Withdraw via UPI / Binance\n\n"
-        f"Each QR can be claimed by only <b>ONE</b> user."
+        f"{pe('lock')} 1. Join required channels (if asked)\n"
+        f"{pe('claim')} 2. Tap <b>CLAIM QR</b> on a reward\n"
+        f"{pe('send')} 3. Submit your claim\n"
+        f"{pe('check')} 4. Get paid after approval\n"
+        f"{pe('wallet')} 5. Withdraw via UPI / Binance\n\n"
+        f"{pe('warn')} Each QR can be claimed by only <b>ONE</b> user."
     ),
     "msg_force_join": (
-        f"<b>Join required channels</b>\n\n"
+        f"{pe('lock')} <b>Join required channels</b>\n\n"
         f"You must join the channel(s) below before using the bot.\n\n"
-        f"After joining, tap <b>I Joined – Check Again</b>."
+        f"{pe('check')} After joining, tap <b>I Joined – Check Again</b>."
     ),
     "msg_force_join_ok": (
-        f"<b>Verified</b> · Welcome, {{name}}!\n\n{{welcome_body}}"
+        f"{pe('check')} <b>Verified</b> · Welcome, {{name}}!\n\n{{welcome_body}}"
     ),
     "msg_how_to_claim": (
-        f"<b>How to claim a reward</b>\n\n"
-        "1. When a reward is live, you get a <b>private message</b> from this bot.\n"
-        "2. Tap <b>CLAIM QR</b>.\n"
-        "3. Required channels must already be joined.\n"
-        "4. Review the QR image, then tap <b>Submit Claim</b>.\n"
-        "5. Admin reviews — reward goes to your wallet.\n"
-        "6. Withdraw via <b>UPI</b> or <b>Binance ID</b>.\n\n"
+        f"{pe('help')} <b>How to claim a reward</b>\n\n"
+        f"{pe('send')} 1. When a reward is live, you get a <b>private message</b>.\n"
+        f"{pe('claim')} 2. Tap <b>CLAIM QR</b>.\n"
+        f"{pe('lock')} 3. Required channels must already be joined.\n"
+        f"{pe('doc')} 4. Review the QR, then tap <b>Submit Claim</b>.\n"
+        f"{pe('check')} 5. Admin reviews — reward goes to your wallet.\n"
+        f"{pe('wallet')} 6. Withdraw via <b>UPI</b> or <b>Binance ID</b>.\n\n"
         f"<i>Each QR can be claimed by only one user.</i>"
     ),
     "msg_balance": (
-        f"<b>Your wallet</b>\n\n"
-        f"Balance: <b>{{balance}}</b>\n"
-        f"Pending: <b>{{pending}}</b>\n"
-        f"Total earned: <b>{{total_earned}}</b>"
+        f"{pe('wallet')} <b>Your wallet</b>\n\n"
+        f"{pe('money')} Balance: <b>{{balance}}</b>\n"
+        f"{pe('clock')} Pending: <b>{{pending}}</b>\n"
+        f"{pe('chart')} Total earned: <b>{{total_earned}}</b>"
     ),
     "msg_claim_submitted": (
-        f"<b>Submitted</b> · {{title}}\n"
-        f"Reward: <b>{{reward}}</b>\n"
-        f"Status: Pending review\n"
+        f"{pe('send')} <b>Submitted</b> · {{title}}\n"
+        f"{pe('money')} Reward: <b>{{reward}}</b>\n"
+        f"{pe('clock')} Status: Pending review\n"
         f"We will notify you here after approval."
     ),
     "msg_claim_approved": (
-        f"<b>Approved</b> · {{title}}\n"
-        f"Reward: <b>{{reward}}</b>\n"
+        f"{pe('check')} <b>Approved</b> · {{title}}\n"
+        f"{pe('money')} Reward: <b>{{reward}}</b>\n"
         f"Credited to your wallet.\n"
         f"Menu → Balance / Withdraw"
     ),
     "msg_claim_rejected": (
-        f"<b>Rejected</b> · {{title}}\n"
-        f"Reason: {{reason}}\n"
+        f"{pe('cross')} <b>Rejected</b> · {{title}}\n"
+        f"{pe('doc')} Reason: {{reason}}\n"
         "This claim will not be paid.\n"
         f"Wait for the next task to claim again."
     ),
     "msg_claim_hold": (
-        f"<b>On hold</b> · {{title}}\n"
-        f"Reward: <b>{{reward}}</b>\n"
+        f"{pe('warn')} <b>On hold</b> · {{title}}\n"
+        f"{pe('money')} Reward: <b>{{reward}}</b>\n"
         f"Under extra review.\n"
         f"You will be notified when decided."
     ),
     "msg_already_claimed": (
-        f"<b>Already claimed</b>\n\n"
+        f"{pe('lock')} <b>Already claimed</b>\n\n"
         f"QR: <code>{{code}}</code>\n"
         f"Claimed by: {{claimer}}"
     ),
     "msg_withdraw_start": (
-        f"<b>Withdraw</b>\n\n"
-        f"Balance: <b>{{balance}}</b>\n"
-        f"Min: <b>{{min_amount}}</b> · Max: <b>{{max_amount}}</b>\n\n"
+        f"{pe('wallet')} <b>Withdraw</b>\n\n"
+        f"{pe('money')} Balance: <b>{{balance}}</b>\n"
+        f"{pe('down')} Min: <b>{{min_amount}}</b> · {pe('chart')} Max: <b>{{max_amount}}</b>\n\n"
         "Choose payout method below."
     ),
     "msg_support_start": (
-        f"<b>Support</b>\n\n"
+        f"{pe('support')} <b>Support</b>\n\n"
         "Describe your issue in one message.\n"
         "An admin will reply here."
     ),
     "msg_group_private_only": (
-        f"This bot works in <b>private chat</b> only.\n"
+        f"{pe('robot')} This bot works in <b>private chat</b> only.\n"
         "Open the bot profile → Start / Message."
     ),
     "msg_new_task_caption": (
-        f"<b>New task #{{id}}</b> · {{app}}\n"
-        f"Your reward: <b>{{reward}}</b>\n"
-        f"Expires: {{expires}}\n"
-        f"Claim before opening the payment link."
+        f"{pe('new')} <b>New task #{{id}}</b> · {{app}}\n"
+        f"{pe('money')} Your reward: <b>{{reward}}</b>\n"
+        f"{pe('clock')} Expires: {{expires}}\n"
+        f"{pe('fire')} Claim before opening the payment link."
     ),
-
     "msg_help": (
-        f"<b>Help</b>\n\n"
+        f"{pe('help')} <b>Help</b>\n\n"
         f"Use the menu buttons or commands:\n"
         f"• Balance — wallet balance\n"
         f"• My Claims — your claim history\n"
         f"• Withdraw — request payout\n"
         f"• Support — contact admins\n\n"
-        f"Each QR is one-time and first-come first-served."
+        f"{pe('warn')} Each QR is one-time and first-come first-served."
     ),
     "msg_my_claims_empty": (
-        f"<b>My Claims</b>\n\n"
+        f"{pe('list')} <b>My Claims</b>\n\n"
         "You have no claims yet.\n"
         "When a task is posted, tap <b>CLAIM QR</b>."
     ),
     "msg_my_claims_header": (
-        f"<b>My Claims</b> ({{count}})\n\n{{lines}}"
+        f"{pe('list')} <b>My Claims</b> ({{count}})\n\n{{lines}}"
     ),
     "msg_history_empty": (
-        f"<b>Transaction history</b>\n\n"
+        f"{pe('chart')} <b>Transaction history</b>\n\n"
         "No transactions yet."
     ),
     "msg_history_header": (
-        f"<b>Transaction history</b>\n\n{{lines}}"
+        f"{pe('chart')} <b>Transaction history</b>\n\n{{lines}}"
     ),
     "msg_withdraw_amount": (
-        f"<b>Withdraw</b>\n\n"
+        f"{pe('money')} <b>Withdraw</b>\n\n"
         "Send the amount in USD (example: <code>5</code> or <code>5.50</code>).\n"
         f"Available: <b>{{balance}}</b> · Min <b>{{min_amount}}</b>"
     ),
     "msg_withdraw_submitted": (
-        f"<b>Withdrawal requested</b>\n\n"
+        f"{pe('check')} <b>Withdrawal requested</b>\n\n"
         f"Amount: <b>{{amount}}</b>\n"
         f"Method: <b>{{method}}</b>\n"
         f"Details: <code>{{details}}</code>\n\n"
         "An admin will process it manually."
     ),
     "msg_withdraw_paid": (
-        f"<b>Withdrawal paid</b>\n\n"
+        f"{pe('party')} <b>Withdrawal paid</b>\n\n"
         f"Amount: <b>{{amount}}</b>\n"
         f"Ref: <code>{{reference}}</code>"
     ),
     "msg_withdraw_rejected": (
-        f"<b>Withdrawal rejected</b>\n\n"
+        f"{pe('cross')} <b>Withdrawal rejected</b>\n\n"
         f"Amount: <b>{{amount}}</b>\n"
         f"Reason: {{reason}}\n\n"
         "Balance has been refunded."
     ),
     "msg_support_sent": (
-        f"Support message sent.\n"
+        f"{pe('check')} Support message sent.\n"
         "An admin will reply here."
     ),
     "msg_support_cancelled": (
-        f"Support cancelled."
+        f"{pe('cross')} Support cancelled."
     ),
     "msg_qr_expired": (
-        f"<b>This QR has expired.</b>"
+        f"{pe('clock')} <b>This QR has expired.</b>"
     ),
     "msg_qr_invalid": (
-        f"<b>Invalid QR</b>\nThis code is unknown or removed."
+        f"{pe('cross')} <b>Invalid QR</b>\nThis code is unknown or removed."
     ),
     "msg_qr_not_available": (
-        f"<b>QR not available</b>\nStatus: <code>{{status}}</code>"
+        f"{pe('warn')} <b>QR not available</b>\nStatus: <code>{{status}}</code>"
     ),
     "msg_claim_reserved": (
-        f"<b>You claimed this task</b>\n\n"
+        f"{pe('check')} <b>You claimed this task</b>\n\n"
         f"Reward: <b>{{reward}}</b>\n"
         "Open the link, complete payment, then tap <b>Submit Claim</b>."
     ),
     "msg_user_banned": (
-        f"Your account is restricted. Contact support."
+        f"{pe('ban')} Your account is restricted. Contact support."
     ),
     "msg_maintenance": (
-        f"Bot is under maintenance. Please try again later."
+        f"{pe('gear')} Bot is under maintenance. Please try again later."
     ),
     "msg_payout_choose": (
-        f"Choose payout method: <b>UPI</b> or <b>Binance ID</b>."
+        f"{pe('wallet')} Choose payout method: <b>UPI</b> or <b>Binance ID</b>."
     ),
     "msg_payout_details_prompt": (
-        f"Send your <b>{{method}}</b> details now."
+        f"{pe('doc')} Send your <b>{{method}}</b> details now."
     ),
     "msg_withdraw_no_balance": (
-        "<b>Insufficient balance</b>\n\n"
-        "Your balance is <b>{balance}</b>.\n"
+        f"{pe('cross')} <b>Insufficient balance</b>\n\n"
+        f"Your balance is <b>{{balance}}</b>.\n"
         "Claim rewards and wait for approval before withdrawing."
     ),
     "msg_withdraw_below_min": (
-        "<b>Balance too low</b>\n\n"
-        "Balance: <b>{balance}</b>\n"
-        "Minimum withdrawal: <b>{min_amount}</b>\n\n"
+        f"{pe('warn')} <b>Balance too low</b>\n\n"
+        f"Balance: <b>{{balance}}</b>\n"
+        f"Minimum withdrawal: <b>{{min_amount}}</b>\n\n"
         "Earn more rewards before requesting a payout."
     ),
-
 }
+
 
 TEMPLATE_LABELS: dict[str, str] = {
     "msg_welcome": "Welcome (header)",

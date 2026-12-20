@@ -34,52 +34,52 @@ def strip_button_emoji(text: str) -> str:
 
 DEFAULT_BUTTONS: dict[str, dict[str, Any]] = {
     # Reply keyboard (main menu)
-    "how_to_claim": {"text": "How to Claim", "style": "primary", "icon": None},
-    "balance": {"text": "Balance", "style": "primary", "icon": None},
-    "my_claims": {"text": "My Claims", "style": "primary", "icon": None},
-    "withdraw": {"text": "Withdraw", "style": "success", "icon": None},
-    "history": {"text": "History", "style": "primary", "icon": None},
-    "support": {"text": "Support", "style": "danger", "icon": None},
-    "help": {"text": "Help", "style": "primary", "icon": None},
+    "how_to_claim": {"text": "How to Claim", "style": "primary", "icon": "5258503720928288433"},
+    "balance": {"text": "Balance", "style": "primary", "icon": "5807465992363710697"},
+    "my_claims": {"text": "My Claims", "style": "primary", "icon": "5258477770735885832"},
+    "withdraw": {"text": "Withdraw", "style": "success", "icon": "5807465992363710697"},
+    "history": {"text": "History", "style": "primary", "icon": "5260687119092817530"},
+    "support": {"text": "Support", "style": "danger", "icon": "5258503720928288433"},
+    "help": {"text": "Help", "style": "primary", "icon": "5258503720928288433"},
     # Inline — claim flow
-    "claim_qr": {"text": "CLAIM QR", "style": "success", "icon": None},
-    "submit_claim": {"text": "Submit Claim", "style": "success", "icon": None},
-    "cancel": {"text": "Cancel", "style": "danger", "icon": None},
-    "open_link": {"text": "Open Link", "style": "primary", "icon": None},
-    "check_join": {"text": "I Joined – Check Again", "style": "success", "icon": None},
+    "claim_qr": {"text": "CLAIM QR", "style": "success", "icon": "5843553939672274145"},
+    "submit_claim": {"text": "Submit Claim", "style": "success", "icon": "5920052658743283381"},
+    "cancel": {"text": "Cancel", "style": "danger", "icon": "5258226313285607065"},
+    "open_link": {"text": "Open Link", "style": "primary", "icon": "5260730055880876557"},
+    "check_join": {"text": "I Joined – Check Again", "style": "success", "icon": "5920052658743283381"},
     # Inline — payout
-    "upi": {"text": "UPI ID", "style": "success", "icon": None},
-    "binance": {"text": "Binance ID", "style": "success", "icon": None},
-    "view_balance": {"text": "View Balance", "style": "primary", "icon": None},
+    "upi": {"text": "UPI ID", "style": "success", "icon": "5807465992363710697"},
+    "binance": {"text": "Binance ID", "style": "success", "icon": "5807465992363710697"},
+    "view_balance": {"text": "View Balance", "style": "primary", "icon": "5807465992363710697"},
     # Inline — navigation
-    "home": {"text": "Home", "style": "primary", "icon": None},
-    "open_claimer_profile": {"text": "Open claimer profile", "style": "primary", "icon": None},
+    "home": {"text": "Home", "style": "primary", "icon": "5807868868886009920"},
+    "open_claimer_profile": {"text": "Open claimer profile", "style": "primary", "icon": "5258362837411045098"},
     # Tools
-    "open_mini_app": {"text": "Open Mini App", "style": "primary", "icon": None},
-    "open_admin_panel": {"text": "Open Admin Panel", "style": "primary", "icon": None},
-    "login_page": {"text": "Login page", "style": "primary", "icon": None},
-    "open_scanner": {"text": "Open Scanner", "style": "primary", "icon": None},
+    "open_mini_app": {"text": "Open Mini App", "style": "primary", "icon": "5260730055880876557"},
+    "open_admin_panel": {"text": "Open Admin Panel", "style": "primary", "icon": "5258420634785947640"},
+    "login_page": {"text": "Login page", "style": "primary", "icon": "5258514780469075716"},
+    "open_scanner": {"text": "Open Scanner", "style": "primary", "icon": "5260341314095947411"},
     # Group help related (labels for consistency)
-    "group_help": {"text": "Group Help", "style": "primary", "icon": None},
-    "unmute": {"text": "Unmute", "style": "success", "icon": None},
-    "unban": {"text": "Unban", "style": "success", "icon": None},
-    "unlock": {"text": "Unlock", "style": "success", "icon": None},
-    "unwarn": {"text": "Remove Warn", "style": "success", "icon": None},
-    "rules": {"text": "Rules", "style": "primary", "icon": None},
-    "admins_list": {"text": "Admins", "style": "primary", "icon": None},# Group help menu (inline)
-    "ghelp_welcome": {"text": "Welcome", "style": "success", "icon": None},
-    "ghelp_rules": {"text": "Rules", "style": "primary", "icon": None},
-    "ghelp_warns": {"text": "Warns", "style": "danger", "icon": None},
-    "ghelp_mod": {"text": "Moderation", "style": "danger", "icon": None},
-    "ghelp_pins": {"text": "Pins", "style": "primary", "icon": None},
-    "ghelp_admin": {"text": "Admin", "style": "primary", "icon": None},
-    "ghelp_automod": {"text": "Auto-mod", "style": "success", "icon": None},
-    "ghelp_forcejoin": {"text": "Force-join", "style": "success", "icon": None},
-    "ghelp_notes": {"text": "Notes", "style": "success", "icon": None},
-    "ghelp_connect": {"text": "DM connect", "style": "primary", "icon": None},
-    "ghelp_info": {"text": "Info", "style": "primary", "icon": None},
-    "ghelp_close": {"text": "Close", "style": "danger", "icon": None},
-    "ghelp_home": {"text": "Menu", "style": "primary", "icon": None},
+    "group_help": {"text": "Group Help", "style": "primary", "icon": "5258503720928288433"},
+    "unmute": {"text": "Unmute", "style": "success", "icon": "5920052658743283381"},
+    "unban": {"text": "Unban", "style": "success", "icon": "5920052658743283381"},
+    "unlock": {"text": "Unlock", "style": "success", "icon": "5920052658743283381"},
+    "unwarn": {"text": "Remove Warn", "style": "success", "icon": "5920052658743283381"},
+    "rules": {"text": "Rules", "style": "primary", "icon": "5258477770735885832"},
+    "admins_list": {"text": "Admins", "style": "primary", "icon": "5258362837411045098"},# Group help menu (inline)
+    "ghelp_welcome": {"text": "Welcome", "style": "success", "icon": "5258362837411045098"},
+    "ghelp_rules": {"text": "Rules", "style": "primary", "icon": "5258477770735885832"},
+    "ghelp_warns": {"text": "Warns", "style": "danger", "icon": "5258474669769497337"},
+    "ghelp_mod": {"text": "Moderation", "style": "danger", "icon": "5258226313285607065"},
+    "ghelp_pins": {"text": "Pins", "style": "primary", "icon": "5875206779196935950"},
+    "ghelp_admin": {"text": "Admin", "style": "primary", "icon": "5258362837411045098"},
+    "ghelp_automod": {"text": "Auto-mod", "style": "success", "icon": "5258476306152038031"},
+    "ghelp_forcejoin": {"text": "Force-join", "style": "success", "icon": "5260730055880876557"},
+    "ghelp_notes": {"text": "Notes", "style": "success", "icon": "5258477770735885832"},
+    "ghelp_connect": {"text": "DM connect", "style": "primary", "icon": "5260730055880876557"},
+    "ghelp_info": {"text": "Info", "style": "primary", "icon": "5258503720928288433"},
+    "ghelp_close": {"text": "Close", "style": "danger", "icon": "5258226313285607065"},
+    "ghelp_home": {"text": "Menu", "style": "primary", "icon": "5807868868886009920"},
 }
 
 
@@ -181,9 +181,10 @@ async def get_all_buttons(session: AsyncSession) -> dict[str, dict[str, Any]]:
         cur = data.get(key) if isinstance(data.get(key), dict) else {}
         text = strip_button_emoji(str(cur.get("text") or default["text"])[:64])
         style = cur.get("style") or default["style"]
-        # Respect explicit null icon in store; only fall back if key missing
-        if "icon" in cur:
-            icon = cur.get("icon") or None
+        # Prefer saved icon; if missing/empty, use code default (premium emoji ids)
+        saved_icon = cur.get("icon") if isinstance(cur, dict) else None
+        if saved_icon:
+            icon = str(saved_icon)
         else:
             icon = default.get("icon")
         out[key] = {"text": text, "style": style, "icon": icon}
