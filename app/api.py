@@ -2059,6 +2059,65 @@ async def update_bot_button_post(
 
 
 
+
+
+@router.get("/admin/qr-quick-defaults")
+async def get_qr_quick_defaults(
+    admin: Admin = Depends(require_perm("settings.view")),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.services.quick_qr_post import load_quick_defaults
+    d = await load_quick_defaults(session)
+    return {"ok": True, **d}
+
+
+@router.put("/admin/qr-quick-defaults")
+async def put_qr_quick_defaults(
+    body: dict,
+    admin: Admin = Depends(require_perm("settings.view")),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.services import settings_service as ss
+    app_name = str(body.get("app_name") or "").strip()
+    reward = body.get("reward_usd", 0.5)
+    try:
+        reward_f = float(reward)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Invalid reward_usd")
+    if reward_f <= 0:
+        raise HTTPException(400, "reward_usd must be > 0")
+    exp = body.get("expiry_minutes")
+    exp_s = ""
+    if exp is not None and str(exp).strip() != "":
+        try:
+            exp_i = int(exp)
+            if exp_i > 0:
+                exp_s = str(exp_i)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Invalid expiry_minutes")
+    payment_link = str(body.get("payment_link") or "").strip()
+    caption = str(body.get("caption") or "").strip()
+    campaign = str(body.get("campaign_name") or "").strip()
+
+    await ss.set_setting(session, "qr_quick_app_name", app_name, description="Quick QR app name")
+    await ss.set_setting(session, "qr_quick_reward_usd", f"{reward_f:.2f}", description="Quick QR reward USD")
+    await ss.set_setting(session, "qr_quick_expiry_minutes", exp_s, description="Quick QR expiry minutes")
+    await ss.set_setting(session, "qr_quick_payment_link", payment_link, description="Quick QR payment link")
+    await ss.set_setting(session, "qr_quick_caption", caption, description="Quick QR caption override")
+    await ss.set_setting(session, "qr_quick_campaign", campaign, description="Quick QR campaign")
+    await session.commit()
+    return {
+        "ok": True,
+        "app_name": app_name,
+        "reward_usd": reward_f,
+        "expiry_minutes": int(exp_s) if exp_s else None,
+        "payment_link": payment_link,
+        "caption": caption,
+        "campaign_name": campaign,
+        "message": "Saved. In bot DM send /qrpost then the QR photo.",
+    }
+
+
 @router.post("/admin/bot-buttons/save-all")
 async def save_all_bot_buttons(
     body: BotButtonsBulkUpdate,

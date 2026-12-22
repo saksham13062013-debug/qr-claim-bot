@@ -22,6 +22,12 @@ MANAGED_KEYS = {
     "qr_default_expiry_hours",
     "maintenance_mode",
     "bot_welcome_message",
+    "qr_quick_app_name",
+    "qr_quick_reward_usd",
+    "qr_quick_expiry_minutes",
+    "qr_quick_payment_link",
+    "qr_quick_caption",
+    "qr_quick_campaign",
 }
 
 
@@ -143,6 +149,12 @@ async def seed_default_settings(session: AsyncSession) -> None:
         "claims_enabled": "true",
         "withdrawals_enabled": "true",
         "dm_notify_on_post": "true",
+        "qr_quick_app_name": "",
+        "qr_quick_reward_usd": "0.50",
+        "qr_quick_expiry_minutes": "60",
+        "qr_quick_payment_link": "",
+        "qr_quick_caption": "",
+        "qr_quick_campaign": "",
     }
     for key, value in defaults.items():
         existing = await get_setting(session, key)

@@ -673,7 +673,8 @@ async function renderQRs(status = "") {
   document.getElementById("topbarActions").innerHTML = `
     <button class="btn btn-outline btn-sm" onclick="exportQRs()">Export CSV</button>
     <button class="btn btn-outline btn-sm" onclick="showCreateQR()">+ Create QR</button>
-    <button class="btn btn-primary btn-sm" onclick="showQuickSendQR()">Quick Send to Users</button>
+    <button class="btn btn-primary btn-sm" onclick="showQuickSendQR()">Quick Send (web)</button>
+    <button class="btn btn-primary btn-sm" onclick="showQrQuickDefaults()">QR Defaults (for /qrpost)</button>
   `;
   const data = await api(`/admin/qrs?offset=${offset}&limit=${LIMIT}${status ? "&status=" + status : ""}`);
 
@@ -845,6 +846,56 @@ async function doQuickSendQR() {
     toast(e.message || "Quick send failed", "error");
     if (btn) { btn.disabled = false; btn.textContent = "Create & Send to all"; }
   }
+}
+
+
+
+async function showQrQuickDefaults() {
+  let d = {};
+  try { d = await api("/admin/qr-quick-defaults"); } catch (e) { toast(e.message, "error"); return; }
+  openModal("QR defaults for bot /qrpost", `
+    <p class="muted" style="margin-top:0">
+      Save once. Then in Telegram bot DM: send <b>/qrpost</b> → send QR <b>photo</b>.
+      Bot creates task and DMs all users with CLAIM format.
+    </p>
+    <div class="form-row">
+      <div class="form-group"><label>App name *</label>
+        <input id="qdApp" type="text" value="${escapeHtml(d.app_name || "")}" placeholder="Google Cloud / PhonePe" /></div>
+      <div class="form-group"><label>Reward USD *</label>
+        <input id="qdReward" type="number" step="0.01" min="0.01" value="${escapeHtml(String(d.reward_usd ?? 0.5))}" /></div>
+    </div>
+    <div class="form-row">
+      <div class="form-group"><label>Expiry minutes</label>
+        <input id="qdExp" type="number" min="1" value="${escapeHtml(d.expiry_minutes != null ? String(d.expiry_minutes) : "")}" placeholder="60" /></div>
+      <div class="form-group"><label>Campaign</label>
+        <input id="qdCamp" type="text" value="${escapeHtml(d.campaign_name || "")}" /></div>
+    </div>
+    <div class="form-group"><label>Payment / task link</label>
+      <input id="qdLink" type="url" value="${escapeHtml(d.payment_link || "")}" placeholder="https://..." /></div>
+    <div class="form-group"><label>Claim message text (optional)</label>
+      <textarea id="qdCap" rows="4" placeholder="Leave empty to use default claim template">${escapeHtml(d.caption || "")}</textarea></div>
+  `, `
+    <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+    <button type="button" class="btn btn-primary" id="qdSave">Save defaults</button>
+  `);
+  const btn = document.getElementById("qdSave");
+  if (btn) btn.onclick = async () => {
+    const body = {
+      app_name: (document.getElementById("qdApp").value || "").trim(),
+      reward_usd: parseFloat(document.getElementById("qdReward").value),
+      expiry_minutes: parseInt(document.getElementById("qdExp").value, 10) || null,
+      campaign_name: (document.getElementById("qdCamp").value || "").trim(),
+      payment_link: (document.getElementById("qdLink").value || "").trim(),
+      caption: (document.getElementById("qdCap").value || "").trim(),
+    };
+    if (!body.app_name) { toast("App name required", "error"); return; }
+    if (!body.reward_usd || body.reward_usd <= 0) { toast("Valid reward required", "error"); return; }
+    try {
+      const res = await api("/admin/qr-quick-defaults", { method: "PUT", body });
+      toast(res.message || "Saved");
+      closeModal();
+    } catch (e) { toast(e.message, "error"); }
+  };
 }
 
 

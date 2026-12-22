@@ -1432,3 +1432,136 @@ async def msg_edit_receive(message: Message, state: FSMContext):
     except Exception as e:
         logger.exception("msg_edit_receive")
         await message.answer(f"Error: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Quick QR post: set defaults in web admin, then /qrpost + send photo in DM
+# ---------------------------------------------------------------------------
+
+@router.message(Command("qrpost", "quickqr", "sendqr"))
+async def cmd_qrpost(message: Message, state: FSMContext):
+    """Owner/admin: next photo in DM becomes a claim task for all users."""
+    if not await require_tg_admin(message):
+        return
+    await state.clear()
+    async with get_db_context() as session:
+        from app.services.quick_qr_post import load_quick_defaults
+        d = await load_quick_defaults(session)
+    app = d.get("app_name") or "(not set)"
+    reward = d.get("reward_usd") or 0
+    exp = d.get("expiry_minutes")
+    exp_s = f"{exp} min" if exp else "No expiry"
+    link = d.get("payment_link") or "—"
+    missing = []
+    if not d.get("app_name"):
+        missing.append("app name")
+    if not d.get("reward_usd") or float(d.get("reward_usd") or 0) <= 0:
+        missing.append("reward")
+    if missing:
+        await message.answer(
+            "Quick QR defaults incomplete.\n"
+            f"Missing: {', '.join(missing)}\n\n"
+            "Open Web Admin → Settings / QR Quick Defaults and save:\n"
+            "• App name\n• Reward USD\n• Expiry minutes\n• Payment link (optional)\n• Caption (optional)\n\n"
+            "Then send /qrpost again."
+        )
+        return
+    await state.set_state(AdminFSM.quick_qr_wait_photo)
+    await message.answer(
+        "<b>Quick QR Post mode</b>\n\n"
+        f"App: <b>{app}</b>\n"
+        f"Reward: <b>${float(reward):.2f}</b>\n"
+        f"Expires: <b>{exp_s}</b>\n"
+        f"Link: {link}\n\n"
+        "Now send the <b>QR image</b> in this chat.\n"
+        "I will create the task and DM all users with CLAIM.\n\n"
+        "Cancel: /cancel"
+    )
+
+
+@router.message(Command("cancel"))
+async def cmd_cancel_quick_qr(message: Message, state: FSMContext):
+    cur = await state.get_state()
+    if not cur:
+        return
+    await state.clear()
+    try:
+        await message.answer("Cancelled.")
+    except Exception:
+        pass
+
+
+@router.message(AdminFSM.quick_qr_wait_photo, F.photo)
+async def quick_qr_photo_handler(message: Message, state: FSMContext):
+    if not await require_tg_admin(message):
+        await state.clear()
+        return
+    bot = message.bot
+    try:
+        f = await bot.get_file(message.photo[-1].file_id)
+        buf = await bot.download_file(f.file_path)
+        image_bytes = buf.read() if hasattr(buf, "read") else bytes(buf)
+    except Exception:
+        logger.exception("download qr photo failed")
+        await message.answer("Could not download photo. Try again.")
+        return
+
+    if not image_bytes:
+        await message.answer("Empty image. Send again.")
+        return
+    if len(image_bytes) > 5 * 1024 * 1024:
+        await message.answer("Image too large (max 5MB).")
+        return
+
+    status = await message.answer("Creating QR and sending CLAIM to users…")
+    async with get_db_context() as session:
+        from app.services.quick_qr_post import load_quick_defaults, create_and_notify_from_photo
+        from app.models import Admin
+
+        d = await load_quick_defaults(session)
+        admin_row = (
+            await session.execute(
+                select(Admin).where(Admin.telegram_id == message.from_user.id)
+            )
+        ).scalar_one_or_none()
+        admin_id = admin_row.id if admin_row else 0
+        if not admin_id:
+            # owner may not have Admin row with telegram — use first owner admin
+            from app.config import get_settings
+            if message.from_user.id == int(get_settings().owner_telegram_id or 0):
+                admin_row = (
+                    await session.execute(select(Admin).order_by(Admin.id.asc()).limit(1))
+                ).scalar_one_or_none()
+                admin_id = admin_row.id if admin_row else 1
+        try:
+            result = await create_and_notify_from_photo(
+                session,
+                image_bytes=image_bytes,
+                admin_id=admin_id or 1,
+                app_name=d["app_name"],
+                reward_usd=float(d["reward_usd"]),
+                expiry_minutes=d.get("expiry_minutes"),
+                payment_link=d.get("payment_link") or None,
+                caption=d.get("caption") or None,
+                campaign_name=d.get("campaign_name") or None,
+            )
+        except Exception as e:
+            logger.exception("quick qr post failed")
+            await status.edit_text(f"Failed: {e}")
+            await state.clear()
+            return
+
+    await state.clear()
+    await status.edit_text(
+        f"✅ {result.get('message') or 'Done'}\n"
+        f"Code: <code>{result.get('code')}</code>\n"
+        f"QR id: {result.get('qr_id')}"
+    )
+
+
+@router.message(AdminFSM.quick_qr_wait_photo)
+async def quick_qr_need_photo(message: Message, state: FSMContext):
+    if message.text and message.text.startswith("/"):
+        return
+    await message.answer("Send a <b>photo</b> of the QR (or /cancel).")
+
