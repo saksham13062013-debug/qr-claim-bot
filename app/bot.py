@@ -1988,14 +1988,14 @@ async def start_bot() -> None:
     # Auth check with retries (Railway cold start / network blips)
     me = None
     last_err = None
-    for attempt in range(1, 6):
+    for attempt in range(1, 4):
         try:
             me = await _bot.get_me()
             break
         except Exception as exc:
             last_err = exc
             logger.warning("get_me attempt %s failed: %s", attempt, exc)
-            await asyncio.sleep(min(2 * attempt, 8))
+            await asyncio.sleep(1.5 * attempt)
     if me is None:
         logger.error("BOT AUTH FAILED after retries: %s", last_err)
         try:

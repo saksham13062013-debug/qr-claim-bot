@@ -41,10 +41,15 @@ async def lifespan(app: FastAPI):
     async with get_db_context() as session:
         await bootstrap_owner(session)
         await seed_default_settings(session)
-    try:
-        await start_bot()
-    except Exception as exc:
-        logger.exception("Failed to start Telegram bot: %s", exc)
+    # Start bot in background so /health can pass Railway checks quickly
+    async def _start_bot_bg():
+        try:
+            await start_bot()
+        except Exception:
+            logger.exception("Failed to start Telegram bot")
+
+    asyncio.create_task(_start_bot_bg(), name="start-telegram-bot")
+    logger.info("Telegram bot start scheduled in background")
 
     async def process_scheduled_posts():
         while True:
