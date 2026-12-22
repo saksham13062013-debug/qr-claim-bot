@@ -410,20 +410,12 @@ function makeChart(id, rows, key, color) {
 /* ---------- Dashboard ---------- */
 
 async function renderDashboard() {
-  let data;
-  try {
-    data = await api("/admin/dashboard?days=30");
-  } catch (err) {
-    document.getElementById("content").innerHTML = `
-      <div class="card">
-        <h3>Dashboard unavailable</h3>
-        <p class="muted">${escapeHtml(err.message || String(err))}</p>
-        <button type="button" class="btn btn-primary" onclick="navigate('dashboard')">Retry</button>
-      </div>`;
-    return;
+  const content = document.getElementById("content");
+  if (content) {
+    content.innerHTML = `<div class="card"><p class="muted">Loading dashboard…</p></div>`;
   }
 
-  const s = Object.assign({
+  let s = {
     total_users: 0,
     total_qr_codes: 0,
     available_qr: 0,
@@ -433,7 +425,31 @@ async function renderDashboard() {
     total_rewards_cents: 0,
     pending_withdrawals: 0,
     total_paid_cents: 0,
-  }, (data && data.stats) || {});
+  };
+
+  try {
+    const data = await api("/admin/stats", { timeoutMs: 12000 });
+    s = Object.assign(s, (data && data.stats) || data || {});
+  } catch (err) {
+    // Fallback to full dashboard endpoint
+    try {
+      const data = await api("/admin/dashboard?days=7", { timeoutMs: 15000 });
+      s = Object.assign(s, (data && data.stats) || {});
+    } catch (err2) {
+      if (content) {
+        content.innerHTML = `
+          <div class="card">
+            <h3>Dashboard could not load</h3>
+            <p class="muted">${escapeHtml(err2.message || err.message || "Unknown error")}</p>
+            <button type="button" class="btn btn-primary" id="dashRetry">Retry</button>
+            <button type="button" class="btn btn-outline" onclick="navigate('claims')">Open Claims</button>
+          </div>`;
+        const btn = document.getElementById("dashRetry");
+        if (btn) btn.onclick = () => navigate("dashboard");
+      }
+      return;
+    }
+  }
 
   const n = (v) => Number(v || 0);
   const fmt = (v) => n(v).toLocaleString();
@@ -453,7 +469,8 @@ async function renderDashboard() {
     } else bw.classList.add("hidden");
   }
 
-  document.getElementById("content").innerHTML = `
+  if (!content) return;
+  content.innerHTML = `
     <div class="card anim-fade" style="margin-bottom:1rem">
       <div style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;justify-content:space-between">
         <div>
@@ -469,17 +486,17 @@ async function renderDashboard() {
       </div>
     </div>
     <div class="cards anim-fade">
-      <div class="stat-card"><div class="stat-icon">Users</div><div class="stat-label">Total Users</div><div class="stat-value">${fmt(s.total_users)}</div></div>
-      <div class="stat-card"><div class="stat-icon">QR</div><div class="stat-label">Total QR Codes</div><div class="stat-value">${fmt(s.total_qr_codes)}</div></div>
-      <div class="stat-card"><div class="stat-icon">OK</div><div class="stat-label">Available QR</div><div class="stat-value">${fmt(s.available_qr)}</div></div>
-      <div class="stat-card"><div class="stat-icon">…</div><div class="stat-label">Pending Claims</div><div class="stat-value">${fmt(s.pending_claims)}</div></div>
-      <div class="stat-card"><div class="stat-icon">Yes</div><div class="stat-label">Approved</div><div class="stat-value">${fmt(s.approved_claims)}</div></div>
-      <div class="stat-card"><div class="stat-icon">No</div><div class="stat-label">Rejected</div><div class="stat-value">${fmt(s.rejected_claims)}</div></div>
-      <div class="stat-card"><div class="stat-icon">$</div><div class="stat-label">Total Rewards</div><div class="stat-value">${cents(s.total_rewards_cents)}</div></div>
-      <div class="stat-card"><div class="stat-icon">Out</div><div class="stat-label">Pending Withdrawals</div><div class="stat-value">${fmt(s.pending_withdrawals)}</div></div>
-      <div class="stat-card"><div class="stat-icon">Paid</div><div class="stat-label">Total Paid Out</div><div class="stat-value">${cents(s.total_paid_cents)}</div></div>
+      <div class="stat-card"><div class="stat-label">Total Users</div><div class="stat-value">${fmt(s.total_users)}</div></div>
+      <div class="stat-card"><div class="stat-label">Total QR Codes</div><div class="stat-value">${fmt(s.total_qr_codes)}</div></div>
+      <div class="stat-card"><div class="stat-label">Available QR</div><div class="stat-value">${fmt(s.available_qr)}</div></div>
+      <div class="stat-card"><div class="stat-label">Pending Claims</div><div class="stat-value">${fmt(s.pending_claims)}</div></div>
+      <div class="stat-card"><div class="stat-label">Approved</div><div class="stat-value">${fmt(s.approved_claims)}</div></div>
+      <div class="stat-card"><div class="stat-label">Rejected</div><div class="stat-value">${fmt(s.rejected_claims)}</div></div>
+      <div class="stat-card"><div class="stat-label">Total Rewards</div><div class="stat-value">${cents(s.total_rewards_cents)}</div></div>
+      <div class="stat-card"><div class="stat-label">Pending Withdrawals</div><div class="stat-value">${fmt(s.pending_withdrawals)}</div></div>
+      <div class="stat-card"><div class="stat-label">Total Paid Out</div><div class="stat-value">${cents(s.total_paid_cents)}</div></div>
     </div>
-    <div class="charts">
+    <div class="charts" id="dashCharts" style="opacity:0.85">
       <div class="chart-card"><h4>Claims per day</h4><canvas id="chartClaims" height="180"></canvas></div>
       <div class="chart-card"><h4>Rewards per day</h4><canvas id="chartRewards" height="180"></canvas></div>
       <div class="chart-card"><h4>New users per day</h4><canvas id="chartUsers" height="180"></canvas></div>
@@ -487,19 +504,17 @@ async function renderDashboard() {
     </div>
   `;
 
-  const c = Object.assign({
-    claims_per_day: [],
-    rewards_per_day: [],
-    new_users: [],
-    withdrawals: [],
-  }, (data && data.charts) || {});
-
+  // Charts optional — never block cards
   try {
+    const full = await api("/admin/dashboard?days=14", { timeoutMs: 20000 });
+    const c = Object.assign({
+      claims_per_day: [], rewards_per_day: [], new_users: [], withdrawals: [],
+    }, (full && full.charts) || {});
     if (typeof Chart !== "undefined") {
-      makeChart("chartClaims", c.claims_per_day, "count", "#3b82f6");
-      makeChart("chartRewards", c.rewards_per_day, "cents", "#22c55e");
-      makeChart("chartUsers", c.new_users, "count", "#f59e0b");
-      makeChart("chartWd", c.withdrawals, "count", "#ef4444");
+      makeChart("chartClaims", c.claims_per_day || [], "count", "#3b82f6");
+      makeChart("chartRewards", c.rewards_per_day || [], "cents", "#22c55e");
+      makeChart("chartUsers", c.new_users || [], "count", "#f59e0b");
+      makeChart("chartWd", c.withdrawals || [], "count", "#ef4444");
     }
   } catch (chartErr) {
     console.warn("charts skipped", chartErr);
@@ -656,8 +671,9 @@ async function toggleUser(id, action) {
 
 async function renderQRs(status = "") {
   document.getElementById("topbarActions").innerHTML = `
-    <button class="btn btn-outline btn-sm" onclick="exportQRs()">⬇ Export CSV</button>
-    <button class="btn btn-primary btn-sm" onclick="showCreateQR()">+ Create QR</button>
+    <button class="btn btn-outline btn-sm" onclick="exportQRs()">Export CSV</button>
+    <button class="btn btn-outline btn-sm" onclick="showCreateQR()">+ Create QR</button>
+    <button class="btn btn-primary btn-sm" onclick="showQuickSendQR()">Quick Send to Users</button>
   `;
   const data = await api(`/admin/qrs?offset=${offset}&limit=${LIMIT}${status ? "&status=" + status : ""}`);
 
@@ -710,6 +726,127 @@ async function renderQRs(status = "") {
     ${pagination(data.total)}
   `;
 }
+
+
+function _qrPrefKey() { return "qr_quick_prefs"; }
+function _loadQrPrefs() {
+  try { return JSON.parse(localStorage.getItem(_qrPrefKey()) || "{}") || {}; }
+  catch { return {}; }
+}
+function _saveQrPrefs(p) {
+  try { localStorage.setItem(_qrPrefKey(), JSON.stringify(p)); } catch {}
+}
+
+function showQuickSendQR() {
+  const p = _loadQrPrefs();
+  openModal("Quick Send QR to all users", `
+    <p class="muted" style="margin-top:0">
+      Fill details once → create QR → DM every active user with <b>CLAIM QR</b>.
+      Values are remembered for next time on this device.
+    </p>
+    <div class="form-row">
+      <div class="form-group">
+        <label>App name *</label>
+        <input type="text" id="qsApp" placeholder="e.g. Google Pay / PhonePe" value="${escapeHtml(p.app_name || "")}" />
+      </div>
+      <div class="form-group">
+        <label>Reward USD *</label>
+        <input type="number" id="qsReward" step="0.01" min="0.01" value="${escapeHtml(String(p.reward_usd || "0.50"))}" />
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label>Expiry (minutes)</label>
+        <input type="number" id="qsExpiry" min="1" placeholder="e.g. 30" value="${escapeHtml(p.expiry_minutes ? String(p.expiry_minutes) : "")}" />
+      </div>
+      <div class="form-group">
+        <label>Campaign (optional)</label>
+        <input type="text" id="qsCampaign" value="${escapeHtml(p.campaign_name || "")}" />
+      </div>
+    </div>
+    <div class="form-group">
+      <label>Payment / task link</label>
+      <input type="url" id="qsLink" placeholder="https://..." value="${escapeHtml(p.payment_link || "")}" />
+    </div>
+    <div class="form-group">
+      <label>Message text (optional — leave empty for default template)</label>
+      <textarea id="qsCaption" rows="4" placeholder="Custom message shown above CLAIM button">${escapeHtml(p.caption || "")}</textarea>
+    </div>
+    <div class="form-group">
+      <label>QR image (optional)</label>
+      <input type="file" id="qsFile" accept="image/png,image/jpeg,image/webp,image/gif" />
+      <p class="muted" style="font-size:0.8rem;margin:0.35rem 0 0">Max 5MB. Users still get CLAIM; image is stored for claim flow.</p>
+    </div>
+  `, `
+    <button type="button" class="btn btn-outline" onclick="closeModal()">Cancel</button>
+    <button type="button" class="btn btn-primary" id="qsSubmitBtn">Create &amp; Send to all</button>
+  `);
+  const btn = document.getElementById("qsSubmitBtn");
+  if (btn) btn.onclick = () => doQuickSendQR();
+}
+
+async function doQuickSendQR() {
+  const app_name = (document.getElementById("qsApp").value || "").trim();
+  const reward_usd = parseFloat(document.getElementById("qsReward").value);
+  const expiry_minutes = parseInt(document.getElementById("qsExpiry").value, 10) || "";
+  const campaign_name = (document.getElementById("qsCampaign").value || "").trim();
+  const payment_link = (document.getElementById("qsLink").value || "").trim();
+  const caption = (document.getElementById("qsCaption").value || "").trim();
+  const fileInput = document.getElementById("qsFile");
+  const file = fileInput && fileInput.files && fileInput.files[0];
+
+  if (!app_name) { toast("App name required", "error"); return; }
+  if (!reward_usd || reward_usd <= 0) { toast("Valid reward required", "error"); return; }
+
+  _saveQrPrefs({
+    app_name,
+    reward_usd,
+    expiry_minutes: expiry_minutes || "",
+    campaign_name,
+    payment_link,
+    caption,
+  });
+
+  const fd = new FormData();
+  fd.append("app_name", app_name);
+  fd.append("reward_usd", String(reward_usd));
+  if (expiry_minutes) fd.append("expiry_minutes", String(expiry_minutes));
+  if (campaign_name) fd.append("campaign_name", campaign_name);
+  if (payment_link) fd.append("payment_link", payment_link);
+  if (caption) fd.append("caption", caption);
+  if (file) fd.append("file", file);
+
+  const btn = document.getElementById("qsSubmitBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
+
+  try {
+    const csrf = localStorage.getItem("csrf_token");
+    const token = localStorage.getItem("access_token");
+    const headers = {};
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+    if (token) headers["Authorization"] = "Bearer " + token;
+    const res = await fetch(API + "/admin/qrs/quick-send", {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      let msg = data.detail || data.message || ("Error " + res.status);
+      if (Array.isArray(data.detail)) msg = data.detail.map(d => d.msg || d).join("; ");
+      throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    }
+    toast(data.message || `Sent to ${data.sent || 0} users`);
+    closeModal();
+    offset = 0;
+    renderQRs();
+  } catch (e) {
+    toast(e.message || "Quick send failed", "error");
+    if (btn) { btn.disabled = false; btn.textContent = "Create & Send to all"; }
+  }
+}
+
 
 function showCreateQR() {
   openModal("Create QR Codes", `
@@ -1392,8 +1529,21 @@ function pagination(total) {
       if (!currentPage) return;
       softRefresh();
     }, 15000);
-  } catch {
-    window.location.href = "/login";
+  } catch (err) {
+    console.error("admin init failed", err);
+    const content = document.getElementById("content");
+    const msg = (err && err.message) ? err.message : "Session error";
+    if (content) {
+      content.innerHTML = `
+        <div class="card" style="max-width:480px;margin:1.5rem auto;text-align:center">
+          <h3>Admin panel failed to start</h3>
+          <p class="muted">${escapeHtml(msg)}</p>
+          <a class="btn btn-primary" href="/login">Go to Login</a>
+          <button type="button" class="btn btn-outline" onclick="location.reload()">Reload</button>
+        </div>`;
+    } else {
+      window.location.href = "/login";
+    }
   }
 })();
 
@@ -1973,113 +2123,222 @@ async function doChannelBroadcast() {
 
 /* ---------- Button labels (all bot UI buttons) ---------- */
 async function renderButtons() {
-  document.getElementById("topbarActions").innerHTML = `
-    <button class="btn btn-outline btn-sm" onclick="resetAllButtons()">Reset all to defaults (premium icons)</button>
-  `;
-  const data = await api("/admin/bot-buttons");
+  const top = document.getElementById("topbarActions");
+  if (top) {
+    top.innerHTML = `
+      <button type="button" class="btn btn-outline btn-sm" id="btnResetAll">Reset all defaults</button>
+    `;
+    const rb = document.getElementById("btnResetAll");
+    if (rb) rb.onclick = () => resetAllButtons();
+  }
+
+  let data;
+  try {
+    data = await api("/admin/bot-buttons");
+  } catch (err) {
+    document.getElementById("content").innerHTML = `
+      <div class="card"><h3>Could not load buttons</h3>
+      <p class="muted">${escapeHtml(err.message || String(err))}</p>
+      <button type="button" class="btn btn-primary" onclick="navigate('buttons')">Retry</button></div>`;
+    return;
+  }
+
   const items = data.items || [];
   const cats = {};
-  items.forEach(it => {
+  items.forEach((it) => {
     const c = it.category || "Other";
     if (!cats[c]) cats[c] = [];
     cats[c].push(it);
   });
-  const catOrder = ["Reply menu", "Inline · Claim", "Inline · Force join", "Inline · Withdraw", "Inline · Nav", "Inline · Tools", "Group", "Other"];
-  const ordered = catOrder.filter(c => cats[c]).concat(Object.keys(cats).filter(c => !catOrder.includes(c)));
-  let tables = ordered.map(cat => `
-    <h4 style="margin:1.25rem 0 0.5rem">${escapeHtml(cat)}</h4>
-    <div class="table-wrap"><table class="table"><thead><tr>
-      <th>Button</th><th>Label text</th><th>Style</th><th>Premium icon id</th><th></th>
-    </tr></thead><tbody>
-      ${cats[cat].map(it => `
-        <tr>
-          <td><b>${escapeHtml(it.label)}</b><br><code style="font-size:0.75rem">${escapeHtml(it.key)}</code></td>
-          <td><b>${escapeHtml(it.text)}</b></td>
-          <td><span class="badge">${escapeHtml(it.style)}</span></td>
-          <td style="font-size:0.75rem">${it.icon ? `<code>${escapeHtml(it.icon)}</code>` : "<span class=muted>—</span>"}</td>
-          <td><button type="button" class="btn btn-sm btn-primary" data-btn-key="${it.key}" onclick="event.preventDefault();editBotButton(this.dataset.btnKey)">Edit</button></td>
-        </tr>`).join("")}
-    </tbody></table></div>
-  `).join("");
+  const catOrder = [
+    "Reply menu",
+    "Inline · Claim",
+    "Inline · Force join",
+    "Inline · Withdraw",
+    "Inline · Nav",
+    "Inline · Tools",
+    "Group",
+    "Other",
+  ];
+  const ordered = catOrder
+    .filter((c) => cats[c])
+    .concat(Object.keys(cats).filter((c) => !catOrder.includes(c)));
+
+  let tables = ordered
+    .map((cat) => {
+      const rows = cats[cat]
+        .map((it) => {
+          const k = escapeHtml(it.key);
+          return `
+        <tr data-row-key="${k}">
+          <td>
+            <b>${escapeHtml(it.label)}</b><br>
+            <code style="font-size:0.75rem">${k}</code>
+          </td>
+          <td class="col-text"><b>${escapeHtml(it.text)}</b></td>
+          <td class="col-style"><span class="badge">${escapeHtml(it.style || "primary")}</span></td>
+          <td class="col-icon" style="font-size:0.75rem">${
+            it.icon
+              ? `<code>${escapeHtml(it.icon)}</code>`
+              : '<span class="muted">—</span>'
+          }</td>
+          <td>
+            <button type="button" class="btn btn-sm btn-primary btn-edit-label" data-key="${k}">Edit</button>
+          </td>
+        </tr>`;
+        })
+        .join("");
+      return `
+      <h4 style="margin:1.25rem 0 0.5rem">${escapeHtml(cat)}</h4>
+      <div class="table-wrap"><table class="table">
+        <thead><tr>
+          <th>Button</th><th>Label</th><th>Style</th><th>Icon id</th><th></th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+    })
+    .join("");
+
   document.getElementById("content").innerHTML = `
     <div class="card anim-fade">
-      <h3 style="margin-top:0">Button labels (reply + inline)</h3>
-      <p class="muted">
-        Edit <b>every</b> user-facing button: main menu (reply keyboard) and inline buttons
-        (CLAIM QR, Submit, Open Link, Home, Cancel, UPI, …).
-        <b>Label text:</b> plain text (no unicode emoji required).<br>
-        <b>Premium icon id:</b> Telegram custom emoji id — in any chat send a premium emoji then <code>/eid</code> (bot replies with id), paste here.<br>
-        Applies to reply keyboard, inline buttons, and <b>Group help</b> category buttons.<br>
-        After save: send <code>/start</code> once (reply menu). Inline / group-help update on next open.
+      <h3 style="margin-top:0">Button labels</h3>
+      <p class="muted" style="margin-bottom:1rem">
+        Edit reply menu + inline button text and premium emoji id.
+        After save, open the bot and send <code>/start</code> to refresh the keyboard.
       </p>
-      ${tables}
-    </div>`;
+      ${tables || "<p class='muted'>No buttons found.</p>"}
+    </div>
+    <div id="btnEditPanel" class="card anim-fade hidden" style="margin-top:1rem"></div>
+  `;
+
+  document.querySelectorAll(".btn-edit-label").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.getAttribute("data-key");
+      if (key) editBotButton(key);
+    });
+  });
 }
 
 window.editBotButton = async function editBotButton(key) {
+  if (!key) {
+    toast("Missing button key", "error");
+    return;
+  }
   try {
-  const data = await api("/admin/bot-buttons");
-  const it = (data.items || []).find(x => x.key === key);
-  if (!it) { toast("Button not found: " + key, "error"); return; }
-  openModal("Edit button: " + it.label, `
-    <p class="muted" style="font-size:0.8rem">Key: <code>${escapeHtml(key)}</code></p>
-    <div class="form-group">
-      <label>Label text (plain — no unicode emoji)</label>
-      <input type="text" id="btnText" maxlength="64" value="${escapeHtml(it.text)}" />
-    </div>
-    <div class="form-group">
-      <label>Style</label>
-      <select id="btnStyle">
-        <option value="primary" ${it.style==="primary"?"selected":""}>primary (blue)</option>
-        <option value="success" ${it.style==="success"?"selected":""}>success (green)</option>
-        <option value="danger" ${it.style==="danger"?"selected":""}>danger (red)</option>
-      </select>
-    </div>
-    <div class="form-group">
-      <label>Premium icon emoji id + button colour above</label>
-      <input type="text" id="btnIcon" placeholder="Paste Telegram premium emoji id" value="${escapeHtml(it.icon || "")}" />
-      <p class="muted" style="font-size:0.75rem;margin-top:6px">Get id: send premium emoji in Telegram → <code>/eid</code>. Colours: Blue / Green / Red via Style.</p>
-      <p class="muted" style="font-size:0.75rem;margin:0.35rem 0 0">Telegram /eid on a pack emoji · leave empty to clear</p>
-    </div>
-  `, `
-    <button class="btn btn-outline" onclick="closeModal()">Cancel</button>
-    <button class="btn btn-primary" onclick="saveBotButton('${key}')">Save</button>
-  `);
+    const data = await api("/admin/bot-buttons");
+    const it = (data.items || []).find((x) => x.key === key);
+    if (!it) {
+      toast("Button not found: " + key, "error");
+      return;
+    }
+
+    const panel = document.getElementById("btnEditPanel");
+    const usePanel = !!panel;
+    const formHtml = `
+      <h3 style="margin-top:0">Edit: ${escapeHtml(it.label)}</h3>
+      <p class="muted">Key: <code>${escapeHtml(key)}</code></p>
+      <div class="form-group">
+        <label>Label text</label>
+        <input type="text" id="btnText" maxlength="64" value="${escapeHtml(it.text || "")}" />
+      </div>
+      <div class="form-group">
+        <label>Style (Telegram colour)</label>
+        <select id="btnStyle">
+          <option value="primary" ${it.style === "primary" ? "selected" : ""}>primary (blue)</option>
+          <option value="success" ${it.style === "success" ? "selected" : ""}>success (green)</option>
+          <option value="danger" ${it.style === "danger" ? "selected" : ""}>danger (red)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Premium emoji id (optional)</label>
+        <input type="text" id="btnIcon" placeholder="Numeric emoji id from /eid" value="${escapeHtml(it.icon || "")}" />
+      </div>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem">
+        <button type="button" class="btn btn-primary" id="btnSaveLabel">Save</button>
+        <button type="button" class="btn btn-outline" id="btnCancelLabel">Cancel</button>
+      </div>
+    `;
+
+    if (usePanel) {
+      panel.classList.remove("hidden");
+      panel.innerHTML = formHtml;
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } else {
+      openModal("Edit button: " + it.label, formHtml, "");
+    }
+
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.onclick = fn;
+    };
+    bind("btnSaveLabel", () => saveBotButton(key));
+    bind("btnCancelLabel", () => {
+      if (usePanel) {
+        panel.classList.add("hidden");
+        panel.innerHTML = "";
+      } else closeModal();
+    });
   } catch (err) {
     console.error(err);
-    toast((err && err.message) || "Failed to open button editor", "error");
+    toast((err && err.message) || "Failed to open editor", "error");
   }
-}
+};
 
 window.saveBotButton = async function saveBotButton(key) {
-  const text = (document.getElementById("btnText").value || "").trim();
-  const style = document.getElementById("btnStyle").value;
-  const iconRaw = (document.getElementById("btnIcon").value || "").trim();
+  const textEl = document.getElementById("btnText");
+  const styleEl = document.getElementById("btnStyle");
+  const iconEl = document.getElementById("btnIcon");
+  if (!textEl || !styleEl) {
+    toast("Editor form not found — click Edit again", "error");
+    return;
+  }
+  const text = (textEl.value || "").trim();
+  const style = styleEl.value || "primary";
+  const iconRaw = (iconEl && iconEl.value ? iconEl.value : "").trim();
   const icon = iconRaw || null;
-  if (!text) { toast("Label required", "error"); return; }
+  if (!text) {
+    toast("Label text required", "error");
+    return;
+  }
   try {
-    const res = await api("/admin/bot-buttons/" + key, {
-      method: "POST",
-      body: { text, style, icon },
-    });
-    toast("Saved: " + (res.text || text) + " — open bot and send /start");
-    closeModal();
-    renderButtons();
-  } catch (e) { toast(e.message, "error"); }
-}
+    let res;
+    try {
+      res = await api("/admin/bot-buttons/" + encodeURIComponent(key), {
+        method: "POST",
+        body: { text, style, icon },
+      });
+    } catch (e1) {
+      res = await api("/admin/bot-buttons/" + encodeURIComponent(key), {
+        method: "PUT",
+        body: { text, style, icon },
+      });
+    }
+    toast("Saved: " + (res.text || text) + " — send /start in bot");
+    const panel = document.getElementById("btnEditPanel");
+    if (panel) {
+      panel.classList.add("hidden");
+      panel.innerHTML = "";
+    }
+    try { closeModal(); } catch (_) {}
+    await renderButtons();
+  } catch (e) {
+    toast(e.message || "Save failed", "error");
+  }
+};
 
 window.resetAllButtons = async function resetAllButtons() {
   if (!confirm("Reset ALL button labels and icons to defaults?")) return;
   try {
     await api("/admin/bot-buttons/reset-all", { method: "POST" });
-    toast("Buttons reset");
-    renderButtons();
-  } catch (e) { toast(e.message, "error"); }
-}
+    toast("Buttons reset to defaults");
+    await renderButtons();
+  } catch (e) {
+    toast(e.message || "Reset failed", "error");
+  }
+};
 
-
-/* ---------- Bot message templates ---------- */
-let _premiumEmojiCache = null;
 
 async function loadPremiumEmojis() {
   if (_premiumEmojiCache) return _premiumEmojiCache;

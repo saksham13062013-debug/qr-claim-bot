@@ -175,6 +175,7 @@ class ResetRequest(BaseModel):
 
 class PostQRRequest(BaseModel):
     chat_id: Optional[str] = None
+    caption: Optional[str] = Field(None, max_length=1000)
 
 
 class BroadcastRequest(BaseModel):
@@ -331,6 +332,96 @@ async def dashboard(
         logging.getLogger(__name__).exception("dashboard charts failed")
         charts = empty_charts
     return {"stats": stats or empty_stats, "charts": charts or empty_charts}
+
+
+
+@router.get("/admin/stats")
+async def admin_stats_quick(
+    admin: Admin = Depends(require_perm("dashboard.view")),
+    session: AsyncSession = Depends(get_db),
+):
+    """Lightweight counts for dashboard cards — avoids heavy chart queries."""
+    from sqlalchemy import func, select
+    from app.models import (
+        ClaimStatus,
+        QRClaim,
+        QRCode,
+        QRStatus,
+        User,
+        Withdrawal,
+        WithdrawalStatus,
+        WalletTransaction,
+        TransactionType,
+    )
+
+    async def cnt(model, *filters):
+        q = select(func.count()).select_from(model)
+        for f in filters:
+            q = q.where(f)
+        return int((await session.execute(q)).scalar() or 0)
+
+    try:
+        total_users = await cnt(User)
+        total_qr_codes = await cnt(QRCode)
+        available_qr = await cnt(
+            QRCode, QRCode.status.in_([QRStatus.AVAILABLE, QRStatus.POSTED])
+        )
+        pending_claims = await cnt(QRClaim, QRClaim.status == ClaimStatus.PENDING)
+        approved_claims = await cnt(QRClaim, QRClaim.status == ClaimStatus.APPROVED)
+        rejected_claims = await cnt(QRClaim, QRClaim.status == ClaimStatus.REJECTED)
+        pending_withdrawals = await cnt(
+            Withdrawal, Withdrawal.status == WithdrawalStatus.PENDING
+        )
+        total_rewards_cents = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(WalletTransaction.amount_cents), 0)).where(
+                        WalletTransaction.type == TransactionType.REWARD
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+        total_paid_cents = int(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(Withdrawal.amount_cents), 0)).where(
+                        Withdrawal.status == WithdrawalStatus.PAID
+                    )
+                )
+            ).scalar()
+            or 0
+        )
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("admin_stats_quick failed")
+        return {
+            "stats": {
+                "total_users": 0,
+                "total_qr_codes": 0,
+                "available_qr": 0,
+                "pending_claims": 0,
+                "approved_claims": 0,
+                "rejected_claims": 0,
+                "total_rewards_cents": 0,
+                "pending_withdrawals": 0,
+                "total_paid_cents": 0,
+            }
+        }
+
+    return {
+        "stats": {
+            "total_users": total_users,
+            "total_qr_codes": total_qr_codes,
+            "available_qr": available_qr,
+            "pending_claims": pending_claims,
+            "approved_claims": approved_claims,
+            "rejected_claims": rejected_claims,
+            "total_rewards_cents": total_rewards_cents,
+            "pending_withdrawals": pending_withdrawals,
+            "total_paid_cents": total_paid_cents,
+        }
+    }
 
 
 @router.get("/admin/users")
@@ -595,17 +686,21 @@ async def post_qr(
         pay = (getattr(qr, "payment_link", None) or "").strip()
         link_line = f"Link: {pay}\n" if pay else ""
         from app.services import message_templates as msg_tpl
-        msg = await msg_tpl.get_rendered(
-            session,
-            "msg_new_task_caption",
-            id=qr.id,
-            app=app_label,
-            reward=reward_str,
-            expires=exp_line,
-            code=qr.code,
-            link=pay,
-            link_line=link_line,
-        )
+        custom = (getattr(body, "caption", None) or "").strip()
+        if custom:
+            msg = custom
+        else:
+            msg = await msg_tpl.get_rendered(
+                session,
+                "msg_new_task_caption",
+                id=qr.id,
+                app=app_label,
+                reward=reward_str,
+                expires=exp_line,
+                code=qr.code,
+                link=pay,
+                link_line=link_line,
+            )
         from app.bot import notify_claim_kb
         claim_kb = notify_claim_kb(qr.code, pay or None)
         import asyncio as _asyncio
@@ -686,6 +781,154 @@ async def qr_image(
         media_type="image/png",
         headers={"Content-Disposition": f'attachment; filename="{qr.code}.png"'},
     )
+
+
+
+
+@router.post("/admin/qrs/quick-send")
+async def quick_send_qr(
+    request: Request,
+    admin: Admin = Depends(require_perm("qr.post")),
+    session: AsyncSession = Depends(get_db),
+):
+    """Create one QR (optional image) and DM CLAIM to all active users in one step."""
+    form = await request.form()
+
+    def _g(name: str, default: str = "") -> str:
+        v = form.get(name)
+        if v is None:
+            return default
+        return str(v).strip()
+
+    try:
+        reward_usd = float(_g("reward_usd") or "0")
+    except ValueError:
+        raise HTTPException(400, "Invalid reward_usd")
+    if reward_usd <= 0:
+        raise HTTPException(400, "reward_usd must be > 0")
+
+    app_name = _g("app_name")
+    if not app_name:
+        raise HTTPException(400, "app_name is required")
+
+    expiry_minutes = None
+    if _g("expiry_minutes"):
+        try:
+            expiry_minutes = int(_g("expiry_minutes"))
+            if expiry_minutes < 1:
+                expiry_minutes = None
+        except ValueError:
+            raise HTTPException(400, "Invalid expiry_minutes")
+
+    payment_link = _g("payment_link") or None
+    caption = _g("caption") or None
+    campaign_name = _g("campaign_name") or None
+    description = _g("description") or None
+
+    reward_cents = int(round(reward_usd * 100))
+    expires_at = None
+    if expiry_minutes:
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=expiry_minutes)
+
+    codes = await qr_service.create_qr_codes(
+        session,
+        reward_cents=reward_cents,
+        quantity=1,
+        expires_at=expires_at,
+        campaign_name=campaign_name,
+        description=description,
+        admin_id=admin.id,
+        app_name=app_name,
+        payment_link=payment_link,
+    )
+    qr = codes[0]
+
+    # Optional image
+    file = form.get("file")
+    if file is not None and hasattr(file, "read"):
+        data = await file.read()
+        if data:
+            if len(data) > 5 * 1024 * 1024:
+                raise HTTPException(400, "Image max 5MB")
+            qr.image_png = data
+
+    await session.commit()
+    await session.refresh(qr)
+
+    # Reuse post flow
+    post_body = PostQRRequest(caption=caption)
+    # call core logic inline by reusing post_qr internals via HTTP-less path
+    try:
+        qr = await qr_service.mark_qr_posted(session, qr, admin.id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await session.commit()
+
+    from app.bot import get_bot, notify_claim_kb
+    from app.services import message_templates as msg_tpl
+
+    bot = get_bot()
+    sent = 0
+    failed = 0
+    dm_on = await settings_service.get_setting_bool(session, "dm_notify_on_post", True)
+    if bot and dm_on:
+        users = (
+            await session.execute(select(User).where(User.status == UserStatus.ACTIVE))
+        ).scalars().all()
+        app_label = (qr.app_name or "QR task").strip()
+        exp_line = "No expiry"
+        if qr.expires_at:
+            exp_line = qr.expires_at.strftime("%H:%M:%S UTC")
+        reward_str = f"${qr.reward_cents / 100:.2f}"
+        pay = (getattr(qr, "payment_link", None) or "").strip()
+        link_line = f"Link: {pay}\n" if pay else ""
+        if caption and caption.strip():
+            msg = caption.strip()
+        else:
+            msg = await msg_tpl.get_rendered(
+                session,
+                "msg_new_task_caption",
+                id=qr.id,
+                app=app_label,
+                reward=reward_str,
+                expires=exp_line,
+                code=qr.code,
+                link=pay,
+                link_line=link_line,
+            )
+        claim_kb = notify_claim_kb(qr.code, pay or None)
+        import asyncio as _asyncio
+
+        sem = _asyncio.Semaphore(40)
+
+        async def _dm(u):
+            nonlocal sent, failed
+            async with sem:
+                try:
+                    await bot.send_message(
+                        u.telegram_id,
+                        msg,
+                        parse_mode="HTML",
+                        reply_markup=claim_kb,
+                        disable_web_page_preview=True,
+                    )
+                    sent += 1
+                except Exception:
+                    failed += 1
+
+        await _asyncio.gather(*[_dm(u) for u in users], return_exceptions=True)
+
+    return {
+        "ok": True,
+        "qr_id": qr.id,
+        "code": qr.code,
+        "reward_cents": qr.reward_cents,
+        "app_name": qr.app_name,
+        "sent": sent,
+        "failed": failed,
+        "message": f"QR created and sent to {sent} users ({failed} failed)",
+    }
+
 
 
 @router.post("/admin/qrs/{qr_id}/upload-image")
@@ -1766,7 +2009,7 @@ class BotButtonUpdate(BaseModel):
 async def update_bot_button(
     key: str,
     body: BotButtonUpdate,
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import button_config as btn_cfg
@@ -1791,7 +2034,7 @@ async def update_bot_button(
 async def update_bot_button_post(
     key: str,
     body: BotButtonUpdate,
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     """POST alias for clients that block PUT."""
@@ -1810,9 +2053,6 @@ async def update_bot_button_post(
         raise HTTPException(400, str(e))
     return {"ok": True, "key": key, **entry}
 
-
-class BotButtonsBulkUpdate(BaseModel):
-    items: list[dict]
 
 
 @router.post("/admin/bot-buttons/save-all")
@@ -1837,7 +2077,7 @@ async def save_all_bot_buttons(
 
 @router.post("/admin/bot-buttons/reset-all")
 async def reset_all_bot_buttons(
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import button_config as btn_cfg
@@ -2283,17 +2523,21 @@ async def notify_one_user(
         pay = (getattr(qr, "payment_link", None) or "").strip()
         link_line = f"Link: {pay}\n" if pay else ""
         from app.services import message_templates as msg_tpl
-        msg = await msg_tpl.get_rendered(
-            session,
-            "msg_new_task_caption",
-            id=qr.id,
-            app=app_label,
-            reward=reward_str,
-            expires=exp_line,
-            code=qr.code,
-            link=pay,
-            link_line=link_line,
-        )
+        custom = (getattr(body, "caption", None) or "").strip()
+        if custom:
+            msg = custom
+        else:
+            msg = await msg_tpl.get_rendered(
+                session,
+                "msg_new_task_caption",
+                id=qr.id,
+                app=app_label,
+                reward=reward_str,
+                expires=exp_line,
+                code=qr.code,
+                link=pay,
+                link_line=link_line,
+            )
         from app.bot import notify_claim_kb
         claim_kb = notify_claim_kb(qr.code, pay or None)
         await bot.send_message(

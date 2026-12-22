@@ -139,6 +139,20 @@
   </div>
 
   <div id="toastContainer" class="toast-container"></div>
-  <script src="/static/js/admin.js" defer></script>
+  <script src="/static/js/admin.js?v=20261222c" defer></script>
+  <script>
+    // Safety net: if SPA never paints, show help after 12s
+    setTimeout(function () {
+      var el = document.getElementById("content");
+      if (!el) return;
+      var t = (el.textContent || "").trim();
+      if (el.querySelector(".skeleton") || t === "" || t.indexOf("Loading") === 0) {
+        // still skeleton-ish — only replace if no stat cards
+        if (!el.querySelector(".stat-card") && !el.querySelector(".stat-value")) {
+          el.innerHTML = '<div class="card" style="margin:1rem"><h3>Still loading…</h3><p class="muted">If this stays empty, hard-refresh (close tab) or re-login. Check Railway logs for API errors.</p><button class="btn btn-primary" onclick="location.reload()">Reload</button> <a class="btn btn-outline" href="/login">Login</a></div>';
+        }
+      }
+    }, 12000);
+  </script>
 </body>
 </html>
