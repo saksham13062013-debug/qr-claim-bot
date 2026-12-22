@@ -86,9 +86,18 @@ class Settings(BaseSettings):
     max_login_attempts: int = 5
     lockout_minutes: int = 15
 
+    @field_validator("bot_token", "secret_key", "jwt_secret", "csrf_secret", "admin_username", "admin_password", mode="before")
+    @classmethod
+    def strip_secrets(cls, v):
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
     @field_validator("database_url")
     @classmethod
     def normalize_database_url(cls, v: str) -> str:
+        if isinstance(v, str):
+            v = v.strip().strip('"').strip("'")
         """Ensure asyncpg driver is used."""
         if v.startswith("postgres://"):
             v = v.replace("postgres://", "postgresql+asyncpg://", 1)

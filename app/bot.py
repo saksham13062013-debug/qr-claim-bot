@@ -1953,56 +1953,92 @@ async def cmd_scanner(message: Message):
 
 
 async def start_bot() -> None:
+    """Start Telegram long-polling (single instance) with auto-restart on crash."""
     global _bot, _dp, _polling_task
-    if _bot is not None:
-        logger.warning("Bot already started")
+    if _polling_task is not None and not _polling_task.done():
+        logger.warning("Bot polling already running")
         return
 
-    token = settings.bot_token
+    token = (settings.bot_token or "").strip()
+    if not token or ":" not in token:
+        logger.error("BOT_TOKEN missing or invalid — bot will not start")
+        return
+
     _bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     _dp = Dispatcher(storage=MemoryStorage())
+
     try:
         from app.tg_admin import router as tg_admin_router
-
         _dp.include_router(tg_admin_router)
-        logger.info("Telegram admin panel router loaded (first)")
+        logger.info("Telegram admin panel router loaded")
     except Exception:
         logger.exception("Failed to load Telegram admin panel router")
 
     _dp.include_router(group_guard)
-    # Group mod BEFORE user router so /ban /mute /grouphelp are not shadowed
     try:
         from app.group_mod import router as group_router
-
         _dp.include_router(group_router)
-        logger.info("Group moderation router loaded (before user router)")
+        logger.info("Group moderation router loaded")
     except Exception:
         logger.exception("Failed to load group moderation router")
+
     _dp.include_router(router)
     set_bot(_bot)
 
-    me = await _bot.get_me()
-    logger.info("BOT AUTH OK: @%s", me.username)
+    # Auth check with retries (Railway cold start / network blips)
+    me = None
+    last_err = None
+    for attempt in range(1, 6):
+        try:
+            me = await _bot.get_me()
+            break
+        except Exception as exc:
+            last_err = exc
+            logger.warning("get_me attempt %s failed: %s", attempt, exc)
+            await asyncio.sleep(min(2 * attempt, 8))
+    if me is None:
+        logger.error("BOT AUTH FAILED after retries: %s", last_err)
+        try:
+            await _bot.session.close()
+        except Exception:
+            pass
+        _bot = None
+        return
+
+    logger.info("BOT AUTH OK: @%s (id=%s)", me.username, me.id)
 
     try:
-        await _bot.delete_webhook(drop_pending_updates=False)
-        logger.info("WEBHOOK CLEARED - STARTING POLLING")
+        await _bot.delete_webhook(drop_pending_updates=True)
+        logger.info("Webhook cleared — starting long polling")
     except Exception as exc:
-        logger.warning("Webhook clear failed: %s", exc)
+        logger.warning("Webhook clear failed (continuing): %s", exc)
 
     async def _run():
-        try:
-            await _dp.start_polling(
-                _bot,
-                handle_signals=False,
-                allowed_updates=["message", "callback_query", "chat_member", "my_chat_member"],
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Polling crashed")
+        backoff = 2
+        while True:
+            try:
+                logger.info("Polling loop start")
+                await _dp.start_polling(
+                    _bot,
+                    handle_signals=False,
+                    allowed_updates=[
+                        "message",
+                        "callback_query",
+                        "chat_member",
+                        "my_chat_member",
+                    ],
+                    close_bot_session=False,
+                )
+                logger.warning("start_polling returned — restarting in %ss", backoff)
+            except asyncio.CancelledError:
+                logger.info("Polling cancelled")
+                raise
+            except Exception:
+                logger.exception("Polling crashed — restart in %ss", backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
 
-    _polling_task = asyncio.create_task(_run())
+    _polling_task = asyncio.create_task(_run(), name="telegram-polling")
 
 
 async def stop_bot() -> None:

@@ -157,7 +157,15 @@ app.include_router(api_router, prefix="/api")
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "version": "1.0.0"}
+    from app.bot import get_bot, _polling_task
+    bot = get_bot()
+    polling = bool(_polling_task and not _polling_task.done())
+    return {
+        "status": "ok",
+        "version": "1.0.0",
+        "bot_ready": bot is not None,
+        "polling": polling,
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
