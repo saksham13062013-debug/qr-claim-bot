@@ -2005,6 +2005,10 @@ class BotButtonUpdate(BaseModel):
     style: Optional[str] = None
 
 
+class BotButtonsBulkUpdate(BaseModel):
+    items: list[dict] = []
+
+
 @router.put("/admin/bot-buttons/{key}")
 async def update_bot_button(
     key: str,
@@ -2058,7 +2062,7 @@ async def update_bot_button_post(
 @router.post("/admin/bot-buttons/save-all")
 async def save_all_bot_buttons(
     body: BotButtonsBulkUpdate,
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import button_config as btn_cfg
