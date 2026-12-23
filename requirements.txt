@@ -1,0 +1,9 @@
+aiogram>=3.13,<4
+fastapi>=0.115,<1
+uvicorn[standard]>=0.32
+SQLAlchemy[asyncio]>=2.0,<3
+asyncpg>=0.30
+pydantic-settings>=2.6
+PyJWT>=2.10
+httpx>=0.28
+python-multipart>=0.0.19

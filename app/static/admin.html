@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QR Claim Admin</title>
+<link rel="stylesheet" href="/static/admin.css?v=1.0.0">
+</head><body>
+<div id="login" class="login hidden">
+  <form id="loginForm" class="card">
+    <h1>🔳 QR Claim Admin</h1>
+    <label>Username<input id="u" autocomplete="username" required></label>
+    <label>Password<input id="p" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Login</button><p id="loginErr" class="err"></p>
+  </form>
+</div>
+<div id="app" class="hidden">
+  <header><button id="menuBtn">☰</button><b>QR Claim Admin</b><span id="who"></span>
+  <button id="logout">Logout</button></header>
+  <div class="layout">
+    <nav id="nav"></nav>
+    <main><div id="banner"></div><div id="view">Loading…</div></main>
+  </div>
+</div>
+<div id="modal" class="modal hidden"><div class="card"><div id="modalBody"></div>
+<div class="row"><button id="modalOk" class="primary">Confirm</button>
+<button id="modalCancel" class="danger">Cancel</button></div></div></div>
+<script src="/static/admin.js?v=1.0.0"></script>
+</body></html>
