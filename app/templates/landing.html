@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ app_name }} | Telegram QR Rewards</title>
+  <meta name="description" content="Claim one-time QR rewards on Telegram. Wallet, UPI and Binance withdrawals. First claim wins." />
+  <meta name="theme-color" content="#050505" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/landing.css" />
+</head>
+<body>
+  <div class="noise" aria-hidden="true"></div>
+
+  <header class="header">
+    <div class="container header__row">
+      <a class="logo" href="/">
+        <span class="logo__box">QR</span>
+        <span class="logo__text">{{ app_name }}</span>
+      </a>
+      <nav class="nav desktop">
+        <a href="#process">Process</a>
+        <a href="#perks">Perks</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header__actions">
+        {% if bot_url %}
+        <a class="btn btn--solid" href="{{ bot_url }}" target="_blank" rel="noopener">Open Telegram</a>
+        {% endif %}
+        <a class="btn btn--line" href="/login">Admin</a>
+        <button type="button" class="burger" id="burger" aria-label="Open menu"><span></span><span></span></button>
+      </div>
+    </div>
+    <div class="drawer hidden" id="drawer">
+      <a href="#process">Process</a>
+      <a href="#perks">Perks</a>
+      <a href="#faq">FAQ</a>
+      {% if bot_url %}
+      <a class="btn btn--solid" href="{{ bot_url }}" target="_blank" rel="noopener">Open Telegram</a>
+      {% endif %}
+      <a class="btn btn--line" href="/login">Admin login</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero container">
+      <div class="hero__badge">Telegram · Private claims · USD wallet</div>
+      <h1 class="hero__title">Scan the moment.<br /><em>Claim the reward.</em></h1>
+      <p class="hero__sub">
+        Live QR tasks drop in the bot. First claim locks the code.
+        Finish the task, submit, get credited — withdraw with UPI or Binance ID.
+      </p>
+      <div class="hero__cta">
+        {% if bot_url %}
+        <a class="btn btn--solid btn--lg" href="{{ bot_url }}" target="_blank" rel="noopener">
+          Launch bot{% if bot_username %} · @{{ bot_username }}{% endif %}
+        </a>
+        {% else %}
+        <a class="btn btn--solid btn--lg" href="https://t.me/" target="_blank" rel="noopener">Open Telegram</a>
+        {% endif %}
+        <a class="btn btn--line btn--lg" href="#process">View process</a>
+      </div>
+      <div class="hero__strip">
+        <div class="strip-item"><strong>1 user</strong><span>per QR code</span></div>
+        <div class="strip-item"><strong>DM only</strong><span>QR stays private</span></div>
+        <div class="strip-item"><strong>Manual pay</strong><span>UPI / Binance</span></div>
+      </div>
+    </section>
+
+    <section class="block container" id="process">
+      <div class="block__head">
+        <p class="kicker">Process</p>
+        <h2>From start to payout</h2>
+      </div>
+      <ol class="timeline">
+        <li>
+          <span class="t-num">01</span>
+          <div>
+            <h3>Start the bot</h3>
+            <p>Open a private chat. Join required channels if the bot asks.</p>
+          </div>
+        </li>
+        <li>
+          <span class="t-num">02</span>
+          <div>
+            <h3>Claim a live task</h3>
+            <p>When a QR is posted, tap <b>CLAIM QR</b>. First successful claim wins.</p>
+          </div>
+        </li>
+        <li>
+          <span class="t-num">03</span>
+          <div>
+            <h3>Submit proof</h3>
+            <p>Complete the payment step, then submit. Admins review the claim.</p>
+          </div>
+        </li>
+        <li>
+          <span class="t-num">04</span>
+          <div>
+            <h3>Withdraw</h3>
+            <p>Approved rewards land in your wallet. Request payout when you are ready.</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section class="block container" id="perks">
+      <div class="block__head">
+        <p class="kicker">Perks</p>
+        <h2>Why this bot</h2>
+      </div>
+      <div class="grid3">
+        <article class="card"><h3>Fair lock</h3><p>Server-side claim locking — no double winners on the same QR.</p></article>
+        <article class="card"><h3>Private QR</h3><p>Image and link go to the claimer in DM, not the whole channel.</p></article>
+        <article class="card"><h3>Clear wallet</h3><p>Balance, pending, and history stay inside the bot menu.</p></article>
+        <article class="card"><h3>Payout choice</h3><p>Pick UPI ID or Binance ID. Admins pay after review.</p></article>
+        <article class="card"><h3>Channel gates</h3><p>Optional force-join so only members can claim.</p></article>
+        <article class="card"><h3>Live ops</h3><p>Operators manage QRs, claims, and broadcasts from the web panel.</p></article>
+      </div>
+    </section>
+
+    <section class="block container">
+      <div class="banner">
+        <div>
+          <p class="kicker">Ready</p>
+          <h2>Open Telegram and claim the next drop.</h2>
+        </div>
+        {% if bot_url %}
+        <a class="btn btn--solid btn--lg" href="{{ bot_url }}" target="_blank" rel="noopener">Message bot</a>
+        {% endif %}
+      </div>
+    </section>
+
+    <section class="block container" id="faq">
+      <div class="block__head">
+        <p class="kicker">FAQ</p>
+        <h2>Quick answers</h2>
+      </div>
+      <div class="faq">
+        <details open>
+          <summary>Can two people claim one QR?</summary>
+          <p>No. The first successful claim locks that QR for everyone else.</p>
+        </details>
+        <details>
+          <summary>When is money in my wallet?</summary>
+          <p>After an admin approves your claim. Then you can request a withdrawal.</p>
+        </details>
+        <details>
+          <summary>Which payout methods?</summary>
+          <p>UPI ID and Binance ID. Payment is processed manually by the team.</p>
+        </details>
+        <details>
+          <summary>Need help?</summary>
+          <p>Use the Support button inside the bot to message admins.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <span>&copy; {{ year }} {{ app_name }}</span>
+      <div class="footer__links">
+        {% if bot_url %}<a href="{{ bot_url }}" target="_blank" rel="noopener">Telegram</a>{% endif %}
+        <a href="/login">Admin</a>
+        <a href="/health">Status</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const burger = document.getElementById("burger");
+    const drawer = document.getElementById("drawer");
+    if (burger && drawer) {
+      burger.addEventListener("click", () => drawer.classList.toggle("hidden"));
+      drawer.querySelectorAll("a").forEach((a) =>
+        a.addEventListener("click", () => drawer.classList.add("hidden"))
+      );
+    }
+  </script>
+</body>
+</html>

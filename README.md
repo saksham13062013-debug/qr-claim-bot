@@ -1,107 +1,163 @@
-# Telegram QR Claim & Rewards Bot
+# QR Claim & Rewards Bot
 
-Production-ready QR reward tasks: admin posts a QR task, users get a DM with a
-**CLAIM** button only (QR/link never leaks before claim), exactly **one** user
-wins each QR (atomic DB update + unique constraint), winner submits proof,
-admin approves → wallet credited in **USD integer cents**, users withdraw via
-UPI or Binance ID (manual payout). Includes a secure web admin panel, a manual
-in-Telegram admin panel, force-join, broadcast, logs channel and group help.
+Production-ready Telegram bot + secure web Admin Panel for one-time QR reward claims, wallet management, and manual withdrawals.
 
-Stack: Python 3.12 · FastAPI · aiogram 3 (long polling, 1 instance) ·
-SQLAlchemy 2 async + asyncpg · PostgreSQL · JWT cookie + CSRF · Docker/Railway.
+## Features
 
-## Deploy on Railway
+- **Telegram Bot** (aiogram 3.x) – `/start`, balance, wallet, claims, withdrawals, force-join
+- **Single-use QR codes** with cryptographically secure codes and atomic claiming (`SELECT … FOR UPDATE`)
+- **Claim approval workflow** – pending → approve / reject / hold with idempotent wallet credit
+- **Wallet** – balances stored as integer cents (USD)
+- **Manual withdrawals** – request → admin mark paid / reject (with refund) / hold
+- **Force-join channels** – configurable required Telegram channels
+- **Admin Panel** – responsive dashboard, users, QRs, claims, withdrawals, channels, settings, audit log
+- **RBAC** – OWNER / SUPER_ADMIN / MANAGER / MODERATOR with server-side enforcement
+- **Audit logging** for every sensitive action
+- **Owner-only destructive resets** with confirmation text
+- **Railway-ready** Docker deployment
 
-1. Create a Railway project → **Add PostgreSQL** plugin.
-2. Add this repo as a service (Dockerfile is auto-detected). **Keep replicas = 1**
-   (long polling; two instances would double-handle updates).
-3. Set variables (see `.env.example`):
-   `BOT_TOKEN`, `DATABASE_URL` (reference the Postgres plugin variable),
-   `SECRET_KEY` (long random), `OWNER_TELEGRAM_ID`, `ADMIN_USERNAME`,
-   `ADMIN_PASSWORD`, `LOG_CHANNEL_ID` (optional), `PUBLIC_BASE_URL`
-   (your Railway domain, `https://…`).
-4. Generate a public domain for the service — that domain is the web admin panel.
-5. Optional: attach a Volume at `/data` so uploaded QR images survive redeploys.
-6. Deploy. Tables + default settings/buttons/templates + owner admin are created
-   automatically on first boot (idempotent).
+## Architecture
 
-## First setup
-
-- Web admin: open your domain, login with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
-- Telegram admin: DM the bot `/admin` (or `/panel`) from `OWNER_TELEGRAM_ID`.
-  Add more admins in web panel → Admins (set their Telegram ID for `/admin` access).
-- Force join: add the bot as **admin** in each channel, then web panel →
-  Channels (chat ID like `-100…`, title, invite link, scope `bot` or `group`).
-  Toggle in Settings (`force_join_enabled`, `group_force_join_enabled`).
-- QR quick defaults: Settings → `qr_default_*`, then in bot DM send `/qrpost`
-  and a QR photo — task is created and DMed to all active users.
-- Or create QR in web panel (app, reward, expiry, link, campaign, image upload,
-  schedule, clone, notify all / one user).
-
-## How claiming works (lock rules)
-
-- Notify DM contains only task info + CLAIM button. No QR image, no payment link.
-- First tap wins via one atomic `UPDATE … WHERE status='available'`; everyone
-  else sees “already claimed” with the claimer's name (tap opens their profile).
-- Winner receives QR image / payment link + Submit Proof.
-- Approve credits wallet exactly once (status transition + unique wallet ref).
-  Reject/hold **never re-opens** the QR to everyone; the claimer can resubmit proof.
-- Withdrawals debit atomically (insufficient balance is blocked), min/max come
-  from Settings; reject refunds exactly once.
-
-## Customisation
-
-- Buttons: web panel → Buttons (label, colour `primary`=blue / `success`=green /
-  `danger`=red, premium emoji ID). Edits persist and apply on next `/start`.
-  Get an emoji ID with `/eid` in bot DM (send a premium emoji).
-- Templates: web panel → Templates. Premium emoji markup: `[[emoji:ID:🔥]]`.
-  Placeholders like `{reward}`, `{balance}`, `{claimer}` are substituted.
-- Premium emoji rendering requires Telegram Premium on the account that created
-  the bot in BotFather — no code can bypass that; normal emoji show otherwise.
-
-## Broadcast
-
-Telegram `/admin` → Broadcast: send text/photo/video (large video uses a long
-timeout), optional URL buttons. Web panel broadcast runs in the background so
-the request never client-times-out. Message IDs are tracked; “Delete Last
-Broadcast” removes them where Telegram allows. DM users only.
-
-## Group help
-
-Add bot as group admin. Commands: `/rules /notes #name /info /id /report /afk`,
-admins (real Telegram rights checked): `/warn /unwarn /mute /unmute /ban /unban
-/kick /tban /pin /unpin /purge /del /lock /unlock /setwelcome /setrules /note
-/filter /blacklist /antilink /antiflood`. Action replies carry reverse buttons
-(e.g. Mute → Unmute). The user reward menu never runs inside groups.
-
-## Security notes
-
-- Secrets only via environment variables; never commit `.env` or the bot token.
-- Web admin: PBKDF2 password hashing, JWT in HttpOnly cookie, CSRF token on
-  every mutation, RBAC roles owner/admin/manager/viewer, owner-only dangerous
-  actions, audit log + CSV exports.
-- Money is integer cents everywhere; no floats in the database.
-- One bad Telegram update never crashes the bot (global error handler + logs).
-
-## Local development / tests
-
-```bash
-python -m venv .venv && .venv/bin/pip install -r requirements.txt pytest pytest-asyncio aiosqlite
-.venv/bin/python -m pytest tests -q
+```
+app/
+  main.py          # FastAPI app + lifespan (starts bot once)
+  bot.py           # aiogram 3 handlers + single polling lifecycle
+  api.py           # Admin REST API
+  config.py        # Pydantic Settings (env vars)
+  db.py            # Async SQLAlchemy engine/session
+  models.py        # All ORM models
+  security.py      # Passwords, JWT, RBAC, QR generation
+  services/        # Business logic (claim, wallet, QR, …)
+  templates/       # Admin HTML
+  static/          # CSS / JS
 ```
 
-Tests cover registration, QR uniqueness/expiry, a 10-way simultaneous claim race
-(exactly one winner), duplicate claim, approve-credits-once, reject-keeps-lock,
-withdraw min/insufficient/refund, auth + CSRF + RBAC, button persistence.
+## Local Setup
+
+### 1. Prerequisites
+
+- Python 3.12+
+- PostgreSQL 14+
+- A Telegram bot token from [@BotFather](https://t.me/BotFather)
+
+### 2. Clone & install
+
+```bash
+cd qr-claim-bot
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### 3. PostgreSQL
+
+```bash
+createdb qrclaim
+# or via psql:
+# CREATE DATABASE qrclaim;
+```
+
+### 4. Environment
+
+```bash
+cp .env.example .env
+# Edit .env – fill in all required values
+```
+
+Required variables:
+
+| Variable | Description |
+|----------|-------------|
+| `DATABASE_URL` | `postgresql+asyncpg://user:pass@host:5432/qrclaim` |
+| `BOT_TOKEN` | From BotFather |
+| `OWNER_TELEGRAM_ID` | Your Telegram numeric ID |
+| `ADMIN_USERNAME` | Initial owner login |
+| `ADMIN_PASSWORD` | Initial owner password (≥8 chars) |
+| `SECRET_KEY` | ≥32 random chars |
+| `JWT_SECRET` | ≥32 random chars |
+| `CSRF_SECRET` | ≥32 random chars |
+
+### 5. Run
+
+```bash
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+On startup the app will:
+
+1. Create database tables
+2. Bootstrap the OWNER admin from env credentials
+3. Seed default settings
+4. Authenticate the Telegram bot, clear webhooks, and start **one** polling instance
+
+### 6. Admin login
+
+Open http://localhost:8000 and sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+
+## Telegram Bot Setup
+
+1. Create a bot with @BotFather → copy the token into `BOT_TOKEN`.
+2. Optionally set `BOT_USERNAME`.
+3. Add the bot as an **administrator** to any force-join channels (so membership checks work).
+4. Get channel IDs (forward a message to @userinfobot or use the admin panel after adding).
+
+## Force Join Setup
+
+1. In Admin Panel → **Channels** → Add Channel.
+2. Enter the numeric channel ID (e.g. `-1001234567890`), title, optional username and invite link.
+3. Mark as Active + Required.
+4. Ensure `Force Join Enabled` is on in Settings.
+
+## Railway Deployment
+
+1. Create a new Railway project.
+2. Add a **PostgreSQL** plugin – Railway injects `DATABASE_URL`.
+3. Connect your Git repo (or deploy from Dockerfile).
+4. Set all environment variables from `.env.example` (except `DATABASE_URL` which Railway provides – just ensure the driver is `postgresql+asyncpg://…`; the app normalizes `postgres://` automatically).
+5. Deploy. The Dockerfile exposes `$PORT` and runs uvicorn.
+
+Health check: `GET /health`
+
+### Important: single bot instance
+
+Railway should run **exactly one** replica of this service. Multiple replicas will cause Telegram `Conflict` errors because only one process may poll.
+
+## Database
+
+Tables are created automatically on startup via SQLAlchemy `create_all`. For production schema evolution you can add Alembic later; the current models include all constraints, indexes, and checks.
+
+Money is always stored as **integer cents**. Never use floating-point columns for balances or rewards.
+
+## Security Notes
+
+- All secrets come from environment variables – never hard-coded.
+- Passwords hashed with bcrypt.
+- JWT in HttpOnly cookies (+ Bearer support).
+- Server-side RBAC on every admin endpoint.
+- Atomic QR claiming with `SELECT … FOR UPDATE` + unique constraint on claims.
+- Idempotent claim approval and withdrawal pay/reject.
+- Audit log for sensitive actions; secrets never logged.
+- Rate limiting available via slowapi on login.
+- Stack traces never returned to clients.
 
 ## Troubleshooting
 
-- **Dashboard stuck**: stats is one lightweight call with frontend timeout+retry;
-  check `/health` and Railway logs; verify `DATABASE_URL` points at Postgres.
-- **Force join not checking**: bot must be admin in the channel; check chat ID
-  format `-100…` and that `force_join_enabled=1`.
-- **Premium emoji not showing**: confirm Premium on the BotFather creator
-  account, ID saved in Buttons, then `/start` again.
-- **Broadcast video slow**: normal for large files; it runs in background and
-  counts appear in Broadcasts/Audit.
-- **Two bot instances**: set Railway replicas to 1.
+| Issue | Fix |
+|-------|-----|
+| `Conflict: terminated by other getUpdates` | Ensure only one process is polling. Scale to 1 replica. |
+| Bot doesn't respond | Check `BOT_TOKEN`, look at logs for `BOT AUTH OK`. |
+| Membership check fails | Bot must be admin in the channel. |
+| Admin login fails | Verify `ADMIN_USERNAME`/`ADMIN_PASSWORD` and that bootstrap ran. |
+| DB connection errors | Confirm `DATABASE_URL` uses `postgresql+asyncpg://`. |
+
+## Tests
+
+```bash
+pytest tests/ -v
+```
+
+Unit tests cover password hashing, JWT, QR generation uniqueness, RBAC matrix, and cents arithmetic. Integration tests for concurrent claims require a running Postgres instance (`TEST_DATABASE_URL`).
+
+## License
+
+Proprietary – all rights reserved.

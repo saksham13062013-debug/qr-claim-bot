@@ -1,1441 +1,2060 @@
-"""Telegram bot: user flow, manual admin panel (/admin, /panel, /qrpost, /eid),
-group help/moderation. Private-chat user menu never runs inside groups."""
-import asyncio, html, logging, re, time
-from collections import defaultdict, deque
+"""Telegram bot using aiogram 3.x – single polling instance."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Optional
+
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.enums import ChatType
-from aiogram.filters import Command, CommandObject
+from aiogram.dispatcher.event.bases import SkipHandler
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ChatType, ParseMode
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import (CallbackQuery, ChatMemberAdministrator, ChatMemberOwner,
-                           InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
-                           Message, ReplyKeyboardMarkup)
-from sqlalchemy import func, select
-from .config import get_settings
-from .db import SessionLocal
-from .models import (AdminUser, Afk, Blacklist, Broadcast, Channel, Claim, GroupConfig,
-                     GroupFilter, Note, QRTask, Ticket, User, WalletTx, Warn, Withdrawal)
-from . import services as svc
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    WebAppInfo,
+)
 
-log = logging.getLogger("bot")
-user_router, admin_router, group_router = Router(name="user"), Router(name="admin"), Router(name="group")
-PRIVATE = F.chat.type == ChatType.PRIVATE
-GROUP = F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP})
+from app.config import get_settings
+from app.services.premium_emoji import pe
+from app.db import get_db_context
+from app.models import UserStatus
+from app.services import force_join_service, qr_service, settings_service, user_service
+from app.services import message_templates as msg_tpl
+from app.services.notification_service import set_bot
+from app.services.wallet_service import get_transactions
+from app.services.withdrawal_service import create_withdrawal
 
+logger = logging.getLogger(__name__)
+settings = get_settings()
 
-class WithdrawFSM(StatesGroup):
-    method = State(); destination = State(); amount = State()
+# User bot (claim / wallet / menu) — PRIVATE chats only
+router = Router(name="user_bot")
+router.message.filter(F.chat.type == ChatType.PRIVATE)
+# Allow callbacks even if message is missing chat type edge-cases
+# No global callback type filter — individual handlers check chat when needed.
 
+# Group: ignore user menu; optional soft redirect for /start
+group_guard = Router(name="group_guard")
+group_guard.message.filter(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 
-class SupportFSM(StatesGroup):
-    message = State()
-
-
-class ProofFSM(StatesGroup):
-    proof = State()
-
-
-class AdminFSM(StatesGroup):
-    qr_app = State(); qr_reward = State(); qr_link = State(); qr_expiry = State(); qr_image = State()
-    broadcast_text = State(); broadcast_media = State(); broadcast_buttons = State()
-    channel_add = State(); setting_value = State(); button_label = State(); template_text = State()
-    user_search = State(); ticket_reply = State(); note_decision = State(); defaults_value = State()
-
-
-class QRPostFSM(StatesGroup):
-    photo = State()
-
-
-# ---------- helpers ----------
-def btn(buttons, key, callback=None, url=None, label=None, style=None):
-    cfg = buttons.get(key, {"label": label or key, "style": "", "premium_emoji_id": ""})
-    text = label or cfg["label"]
-    kw = {}
-    st = style if style is not None else cfg.get("style", "")
-    if st in ("primary", "success", "danger"):
-        kw["style"] = st
-    if cfg.get("premium_emoji_id"):
-        kw["icon_custom_emoji_id"] = str(cfg["premium_emoji_id"])
-        text = re.sub(r"^\S+\s+", "", text) if not label else text  # icon replaces leading emoji
-    if url:
-        return InlineKeyboardButton(text=text, url=url, **kw)
-    return InlineKeyboardButton(text=text, callback_data=callback or key, **kw)
+_bot: Optional[Bot] = None
+_dp: Optional[Dispatcher] = None
+_polling_task: Optional[asyncio.Task] = None
 
 
-def ikb(rows):
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+def cents_to_usd(cents: int) -> str:
+    return f"${cents / 100:.2f}"
 
-
-async def main_keyboard(s):
-    b = await svc.get_buttons(s)
-    keys = [["balance", "my_claims"], ["withdraw", "history"],
-            ["how_to_claim", "support"], ["help"]]
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=b[k]["label"]) for k in row] for row in keys],
-        resize_keyboard=True)
-
-
-def mention(user: User) -> str:
-    name = html.escape(user.first_name or user.username or "user")
-    return f'<a href="tg://user?id={user.telegram_id}">{name}</a>'
-
-
-async def is_admin(s, telegram_id: int) -> bool:
-    if telegram_id and telegram_id == get_settings().owner_telegram_id:
-        return True
-    u = await s.scalar(select(User).where(User.telegram_id == telegram_id))
-    if u and u.is_admin:
-        return True
-    a = await s.scalar(select(AdminUser).where(
-        AdminUser.telegram_id == telegram_id, AdminUser.is_active.is_(True)))
-    return a is not None
-
-
-async def log_event(bot: Bot, text: str):
+async def sending_status(bot: Bot, chat_id: int):
+    """Smooth Processing animation; finish() deletes the status message."""
+    stop = asyncio.Event()
+    status = None
+    task = None
+    frames = [
+        "<b>Processing</b>  ·",
+        "<b>Processing</b>  ··",
+        "<b>Processing</b>  ···",
+        "<b>Please wait</b>  ·",
+        "<b>Please wait</b>  ··",
+        "<b>Please wait</b>  ···",
+    ]
     try:
-        async with SessionLocal() as s:
-            cid = int(await svc.get_setting(s, "log_channel_id", "0") or 0) or get_settings().log_channel_id
-        if cid:
-            await bot.send_message(cid, text, parse_mode="HTML")
+        await bot.send_chat_action(chat_id, "typing")
     except Exception:
-        log.exception("log channel send failed")
-
-
-async def missing_channels(bot: Bot, s, telegram_id: int, scope="bot"):
-    settings = await svc.get_settings_map(s)
-    flag = "force_join_enabled" if scope == "bot" else "group_force_join_enabled"
-    if settings.get(flag) != "1":
-        return []
-    channels = (await s.scalars(select(Channel).where(
-        Channel.scope == scope, Channel.is_active.is_(True)))).all()
-    missing = []
-    for ch in channels:
-        try:
-            m = await bot.get_chat_member(ch.chat_id, telegram_id)
-            if m.status in ("left", "kicked"):
-                missing.append(ch)
-        except Exception:
-            log.warning("force-join soft-check failed for %s (bot admin?)", ch.chat_id)
-    return missing
-
-
-async def force_join_gate(bot, message_or_cb, s, user) -> bool:
-    """True if user may proceed."""
-    missing = await missing_channels(bot, s, user.telegram_id)
-    if not missing:
-        return True
-    b = await svc.get_buttons(s)
-    rows = [[btn(b, "join_channel", url=ch.invite_link or f"https://t.me/c/{str(ch.chat_id)[4:]}",
-                 label=f"📢 {ch.title or 'Join channel'}")] for ch in missing]
-    rows.append([btn(b, "joined", callback="check_join")])
-    text = await svc.get_template(s, "force_join")
-    if isinstance(message_or_cb, CallbackQuery):
-        await message_or_cb.message.answer(text, reply_markup=ikb(rows), parse_mode="HTML")
-    else:
-        await message_or_cb.answer(text, reply_markup=ikb(rows), parse_mode="HTML")
-    return False
-
-
-async def guard(bot, obj, s, user) -> bool:
-    settings = await svc.get_settings_map(s)
-    if user.status == "banned":
-        await _reply(obj, await svc.get_template(s, "banned")); return False
-    if settings.get("maintenance") == "1" and not await is_admin(s, user.telegram_id):
-        await _reply(obj, await svc.get_template(s, "maintenance", **settings)); return False
-    return await force_join_gate(bot, obj, s, user)
-
-
-async def _reply(obj, text, **kw):
-    kw.setdefault("parse_mode", "HTML")
+        pass
     try:
-        if isinstance(obj, CallbackQuery):
-            await obj.message.answer(text, **kw)
-        else:
-            await obj.answer(text, **kw)
+        status = await bot.send_message(chat_id, frames[0], parse_mode=ParseMode.HTML)
     except Exception:
-        kw.pop("parse_mode", None)
-        plain = re.sub(r"<[^>]+>", "", text)
-        if isinstance(obj, CallbackQuery):
-            await obj.message.answer(plain, **kw)
+        status = None
+
+    if status is not None:
+        async def _animate() -> None:
+            idx = 0
+            while not stop.is_set():
+                idx = (idx + 1) % len(frames)
+                try:
+                    await status.edit_text(frames[idx], parse_mode=ParseMode.HTML)
+                except Exception:
+                    pass
+                try:
+                    await bot.send_chat_action(chat_id, "typing")
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=0.55)
+                except asyncio.TimeoutError:
+                    pass
+
+        task = asyncio.create_task(_animate())
+
+    async def finish() -> None:
+        stop.set()
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=1.5)
+            except Exception:
+                task.cancel()
+        if status is not None:
+            try:
+                await status.delete()
+            except Exception:
+                pass
+
+    return status, finish
+
+
+async def answer_with_menu(target, text: str, *, parse_mode=ParseMode.HTML, extra_kb=None):
+    """Send text + always refresh the reply keyboard from current button config."""
+    cfg = await load_btn_cfg()
+    kwargs = {"text": text, "reply_markup": main_menu_kb(cfg)}
+    if parse_mode:
+        kwargs["parse_mode"] = parse_mode
+    try:
+        if hasattr(target, "answer"):
+            await target.answer(**kwargs)
         else:
-            await obj.answer(plain, **kw)
-
-
-async def show_home(bot, obj, s, user):
-    settings = await svc.get_settings_map(s)
-    text = await svc.get_template(s, "welcome", balance=svc.usd(user.balance_cents), **settings)
-    await _reply(obj, text, reply_markup=await main_keyboard(s))
-
-
-# ---------- user flow ----------
-@user_router.message(Command("start"), PRIVATE)
-async def cmd_start(message: Message, bot: Bot, state: FSMContext):
-    await state.clear()
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, message.from_user.id, message.from_user.username,
-                                       message.from_user.first_name or "")
-        await log_event(bot, f"👤 User started: {mention(user)} (<code>{user.telegram_id}</code>)")
-        if await guard(bot, message, s, user):
-            await show_home(bot, message, s, user)
-
-
-@user_router.callback_query(F.data == "check_join")
-async def check_join(cb: CallbackQuery, bot: Bot):
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, cb.from_user.id, cb.from_user.username, cb.from_user.first_name or "")
-        if await guard(bot, cb, s, user):
-            await cb.answer("✅ Verified")
-            await show_home(bot, cb, s, user)
-        else:
-            await cb.answer("Please join first", show_alert=True)
-
-
-@user_router.callback_query(F.data.startswith("claim:"))
-async def on_claim(cb: CallbackQuery, bot: Bot):
-    qr_id = int(cb.data.split(":")[1])
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, cb.from_user.id, cb.from_user.username, cb.from_user.first_name or "")
-        if not await guard(bot, cb, s, user):
-            await cb.answer(); return
-        result = await svc.claim_qr(s, qr_id, user)
-        b = await svc.get_buttons(s)
-        if result.ok:
-            qr = result.qr
-            await cb.answer("🎉 Claimed!")
-            text = await svc.get_template(s, "claim_won", id=qr.id, app=html.escape(qr.app_name),
-                                          reward=svc.usd(qr.reward_cents))
-            rows = []
-            if qr.payment_link:
-                rows.append([btn(b, "open_link", url=qr.payment_link)])
-            rows.append([btn(b, "submit_proof", callback=f"proof:{result.claim.id}")])
-            rows.append([btn(b, "my_claims", callback="menu:my_claims")])
-            if qr.image_file_id:
-                await bot.send_photo(cb.from_user.id, qr.image_file_id, caption=text,
-                                     reply_markup=ikb(rows), parse_mode="HTML")
-            elif qr.image_path:
-                from aiogram.types import FSInputFile
-                await bot.send_photo(cb.from_user.id, FSInputFile(qr.image_path), caption=text,
-                                     reply_markup=ikb(rows), parse_mode="HTML")
-            else:
-                await cb.message.answer(text, reply_markup=ikb(rows), parse_mode="HTML")
-            await log_event(bot, f"⚡ Claim won: task #{qr.id} by {mention(user)}")
-        elif result.reason == "already_claimed" and result.claimer:
-            if result.claimer.id == user.id:
-                await cb.answer("You already claimed this QR", show_alert=True)
-            else:
-                await cb.answer("Already claimed", show_alert=True)
-                text = await svc.get_template(s, "already_claimed", claimer=mention(result.claimer))
-                await cb.message.answer(text, parse_mode="HTML",
-                                        reply_markup=ikb([[btn(b, "already_claimed",
-                                                                url=f"tg://user?id={result.claimer.telegram_id}",
-                                                                label=f"🔒 Claimed by {result.claimer.first_name or 'user'}")]]))
-            await log_event(bot, f"🔒 Claim attempt on taken task #{qr_id} by {mention(user)}")
-        elif result.reason == "expired":
-            await cb.answer("Expired", show_alert=True)
-            await _reply(cb, await svc.get_template(s, "expired"))
-        else:
-            await cb.answer("Not available", show_alert=True)
-
-
-@user_router.callback_query(F.data.startswith("proof:"))
-async def proof_start(cb: CallbackQuery, state: FSMContext):
-    await state.set_state(ProofFSM.proof)
-    await state.update_data(claim_id=int(cb.data.split(":")[1]))
-    async with SessionLocal() as s:
-        b = await svc.get_buttons(s)
-    await cb.message.answer("📤 Send proof now — a screenshot/photo or a text note (UTR / transaction ID).",
-                            reply_markup=ikb([[btn(b, "cancel", callback="cancel")]]))
-    await cb.answer()
-
-
-@user_router.message(ProofFSM.proof, PRIVATE)
-async def proof_submit(message: Message, bot: Bot, state: FSMContext):
-    data = await state.get_data(); await state.clear()
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, message.from_user.id, message.from_user.username, message.from_user.first_name or "")
-        file_id = message.photo[-1].file_id if message.photo else (
-            message.document.file_id if message.document else "")
+            await target.bot.send_message(target.chat.id, **kwargs)
+    except Exception:
+        kwargs.pop("parse_mode", None)
+        if hasattr(target, "answer"):
+            await target.answer(text, reply_markup=main_menu_kb(cfg))
+    if extra_kb is not None:
         try:
-            claim = await svc.submit_proof(s, data["claim_id"], user.id,
-                                           message.caption or message.text or "", file_id)
-        except ValueError as e:
-            await message.answer(f"⚠️ {e}"); return
-        b = await svc.get_buttons(s)
-        await message.answer(await svc.get_template(s, "proof_received", id=claim.qr_id),
-                             parse_mode="HTML",
-                             reply_markup=ikb([[btn(b, "my_claims", callback="menu:my_claims")]]))
-        await log_event(bot, f"📤 Proof submitted: claim #{claim.id} task #{claim.qr_id} by {mention(user)}")
-        await notify_admins(bot, s, f"📤 <b>New proof</b> claim #{claim.id} · {svc.usd(claim.reward_cents)}",
-                            [[InlineKeyboardButton(text="✅ Approve", callback_data=f"adm:claim:approved:{claim.id}", style="success"),
-                              InlineKeyboardButton(text="⏸ Hold", callback_data=f"adm:claim:hold:{claim.id}", style="primary"),
-                              InlineKeyboardButton(text="❌ Reject", callback_data=f"adm:claim:rejected:{claim.id}", style="danger")]])
-
-
-async def notify_admins(bot, s, text, rows=None):
-    ids = set()
-    if get_settings().owner_telegram_id:
-        ids.add(get_settings().owner_telegram_id)
-    for u in (await s.scalars(select(User).where(User.is_admin.is_(True)))).all():
-        ids.add(u.telegram_id)
-    for a in (await s.scalars(select(AdminUser).where(AdminUser.telegram_id.is_not(None)))).all():
-        ids.add(a.telegram_id)
-    for tid in ids:
-        try:
-            await bot.send_message(tid, text, parse_mode="HTML",
-                                   reply_markup=ikb(rows) if rows else None)
+            if hasattr(target, "answer"):
+                await target.answer("Quick actions:", reply_markup=extra_kb)
         except Exception:
             pass
 
 
-@user_router.callback_query(F.data == "cancel")
-async def cancel_cb(cb: CallbackQuery, state: FSMContext, bot: Bot):
-    await state.clear()
-    await cb.answer("Cancelled")
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, cb.from_user.id, cb.from_user.username, cb.from_user.first_name or "")
-        await show_home(bot, cb, s, user)
+_BTN_CFG_CACHE: dict | None = None
 
 
-async def menu_action(bot, obj, s, user, key, state):
-    b = await svc.get_buttons(s)
-    settings = await svc.get_settings_map(s)
-    if key == "balance":
-        await _reply(obj, await svc.get_template(
-            s, "balance", balance=svc.usd(user.balance_cents),
-            min_withdraw=svc.usd(int(settings["min_withdraw_cents"]))),
-            reply_markup=ikb([[btn(b, "withdraw", callback="menu:withdraw")]]))
-    elif key == "my_claims":
-        claims = (await s.scalars(select(Claim).where(Claim.user_id == user.id)
-                                  .order_by(Claim.id.desc()).limit(10))).all()
-        if not claims:
-            await _reply(obj, "🎯 No claims yet. New tasks arrive here in DM."); return
-        lines, rows = ["🎯 <b>My Claims</b>"], []
-        for c in claims:
-            lines.append(f"#{c.qr_id} · {svc.usd(c.reward_cents)} · <b>{c.status}</b>")
-            if c.status in ("reserved", "hold", "rejected"):
-                rows.append([btn(b, "submit_proof", callback=f"proof:{c.id}",
-                                 label=f"📤 Submit proof #{c.qr_id}")])
-        await _reply(obj, "\n".join(lines), reply_markup=ikb(rows) if rows else None)
-    elif key == "history":
-        txs = (await s.scalars(select(WalletTx).where(WalletTx.user_id == user.id)
-                               .order_by(WalletTx.id.desc()).limit(15))).all()
-        ws = (await s.scalars(select(Withdrawal).where(Withdrawal.user_id == user.id)
-                              .order_by(Withdrawal.id.desc()).limit(5))).all()
-        lines = ["🧾 <b>History</b>"] + [f"{'+' if t.amount_cents >= 0 else ''}{svc.usd(t.amount_cents)} · {t.kind}" for t in txs]
-        lines += [f"💸 Withdrawal #{w.id} {svc.usd(w.amount_cents)} · {w.status}" for w in ws]
-        await _reply(obj, "\n".join(lines) if len(lines) > 1 else "🧾 No history yet.")
-    elif key == "withdraw":
-        await state.set_state(WithdrawFSM.method)
-        await _reply(obj, f"💸 <b>Withdraw</b>\nBalance: <b>{svc.usd(user.balance_cents)}</b>\n"
-                          f"Min {svc.usd(int(settings['min_withdraw_cents']))} · Max {svc.usd(int(settings['max_withdraw_cents']))}\nChoose method:",
-                     reply_markup=ikb([[btn(b, "upi", callback="wd:upi"), btn(b, "binance", callback="wd:binance")],
-                                       [btn(b, "cancel", callback="cancel")]]))
-    elif key == "support":
-        await state.set_state(SupportFSM.message)
-        await _reply(obj, "🆘 " + settings.get("support_text", "Send your issue."),
-                     reply_markup=ikb([[btn(b, "cancel", callback="cancel")]]))
-    elif key in ("help", "how_to_claim"):
-        await _reply(obj, "📖 <b>How to Claim</b>\n" + html.escape(settings.get("how_to_claim", "")),
-                     reply_markup=ikb([[btn(b, "balance", callback="menu:balance"),
-                                        btn(b, "support", callback="menu:support")]]))
+async def load_btn_cfg() -> dict:
+    """Load button labels/icons from DB and cache for sync keyboard builders."""
+    global _BTN_CFG_CACHE
+    from app.services import button_config as btn_cfg
 
-
-@user_router.callback_query(F.data.startswith("menu:"))
-async def menu_cb(cb: CallbackQuery, bot: Bot, state: FSMContext):
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, cb.from_user.id, cb.from_user.username, cb.from_user.first_name or "")
-        if await guard(bot, cb, s, user):
-            await menu_action(bot, cb, s, user, cb.data.split(":")[1], state)
-    await cb.answer()
-
-
-@user_router.callback_query(F.data.startswith("wd:"))
-async def wd_method(cb: CallbackQuery, state: FSMContext):
-    method = cb.data.split(":")[1]
-    await state.set_state(WithdrawFSM.destination)
-    await state.update_data(method=method)
-    async with SessionLocal() as s:
-        b = await svc.get_buttons(s)
-        user = await svc.register_user(s, cb.from_user.id, cb.from_user.username, cb.from_user.first_name or "")
-        saved = user.upi_id if method == "upi" else user.binance_id
-    prompt = "Send your UPI ID (e.g. name@okhdfcbank):" if method == "upi" else "Send your Binance ID:"
-    if saved:
-        prompt += f"\nSaved: <code>{html.escape(saved)}</code> — send it again to reuse."
-    await cb.message.answer(prompt, parse_mode="HTML",
-                            reply_markup=ikb([[btn(b, "cancel", callback="cancel")]]))
-    await cb.answer()
-
-
-@user_router.message(WithdrawFSM.destination, PRIVATE)
-async def wd_destination(message: Message, state: FSMContext):
-    dest = (message.text or "").strip()
-    data = await state.get_data()
-    if data.get("method") == "upi" and "@" not in dest:
-        await message.answer("⚠️ That does not look like a UPI ID. Try again or Cancel."); return
-    if len(dest) < 3:
-        await message.answer("⚠️ Destination too short."); return
-    await state.update_data(destination=dest)
-    await state.set_state(WithdrawFSM.amount)
-    async with SessionLocal() as s:
-        b = await svc.get_buttons(s)
-        settings = await svc.get_settings_map(s)
-        user = await svc.register_user(s, message.from_user.id, message.from_user.username, message.from_user.first_name or "")
-    await message.answer(f"Amount in USD? Balance <b>{svc.usd(user.balance_cents)}</b>, "
-                         f"min {svc.usd(int(settings['min_withdraw_cents']))}. Example: 1.50",
-                         parse_mode="HTML", reply_markup=ikb([[btn(b, "cancel", callback="cancel")]]))
-
-
-@user_router.message(WithdrawFSM.amount, PRIVATE)
-async def wd_amount(message: Message, bot: Bot, state: FSMContext):
-    data = await state.get_data()
     try:
-        cents = svc.parse_usd_to_cents(message.text or "")
-    except ValueError as e:
-        await message.answer(f"⚠️ {e}"); return
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, message.from_user.id, message.from_user.username, message.from_user.first_name or "")
+        async with get_db_context() as session:
+            _BTN_CFG_CACHE = await btn_cfg.get_all_buttons(session)
+    except Exception:
+        from app.services import button_config as btn_cfg
+        _BTN_CFG_CACHE = dict(btn_cfg.DEFAULT_BUTTONS)
+    return _BTN_CFG_CACHE or dict(btn_cfg.DEFAULT_BUTTONS)
+
+
+def _cfg(cfg: dict | None = None) -> dict:
+    from app.services import button_config as btn_cfg
+    return cfg or _BTN_CFG_CACHE or btn_cfg.DEFAULT_BUTTONS
+
+
+
+
+
+def _kb_btn(cfg: dict, key: str) -> KeyboardButton:
+    """Reply keyboard button from config (text + optional style/icon)."""
+    from app.services import button_config as btn_cfg
+
+    meta = (cfg or {}).get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {
+        "text": key,
+        "style": "primary",
+        "icon": None,
+    }
+    text = str(meta.get("text") or key)[:64]
+    style = meta.get("style") or "primary"
+    icon = meta.get("icon")
+    icon_s = str(icon).strip() if icon else ""
+
+    attempts = []
+    if icon_s:
+        attempts.append({"text": text, "style": style, "icon_custom_emoji_id": icon_s})
+        attempts.append({"text": text, "icon_custom_emoji_id": icon_s})
+    attempts.append({"text": text, "style": style})
+    attempts.append({"text": text})
+    for kw in attempts:
         try:
-            w = await svc.create_withdrawal(s, user, cents, data["method"], data["destination"])
-        except ValueError as e:
-            await message.answer(f"⚠️ {e}"); return
-        if data["method"] == "upi":
-            user.upi_id = data["destination"]
-        else:
-            user.binance_id = data["destination"]
-        await s.commit(); await state.clear()
-        await message.answer(await svc.get_template(s, "withdraw_created", id=w.id,
-                             amount=svc.usd(cents), method=data["method"]), parse_mode="HTML")
-        await log_event(bot, f"💸 Withdrawal #{w.id} {svc.usd(cents)} via {w.method} by {mention(user)}")
-        await notify_admins(bot, s, f"💸 <b>Withdrawal #{w.id}</b> {svc.usd(cents)} via {w.method}\n<code>{html.escape(w.destination)}</code>",
-                            [[InlineKeyboardButton(text="✅ Paid", callback_data=f"adm:wd:paid:{w.id}", style="success"),
-                              InlineKeyboardButton(text="❌ Reject + Refund", callback_data=f"adm:wd:rejected:{w.id}", style="danger")]])
+            return KeyboardButton(**kw)
+        except (TypeError, ValueError):
+            continue
+    return KeyboardButton(text=text)
+
+def _ik_btn(cfg: dict, key: str, **extra) -> InlineKeyboardButton:
+    """Inline button from config; supports style + premium emoji id with fallbacks."""
+    from app.services import button_config as btn_cfg
+
+    meta = (cfg or {}).get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {
+        "text": key,
+        "style": "primary",
+        "icon": None,
+    }
+    text = str(meta.get("text") or key)[:64]
+    style = (meta.get("style") or "primary")
+    icon = meta.get("icon")
+    icon_s = str(icon).strip() if icon else ""
+
+    # Try full (style + premium emoji), then subsets, then plain
+    attempts = []
+    if icon_s and style:
+        attempts.append({"text": text, "style": style, "icon_custom_emoji_id": icon_s, **extra})
+    if icon_s:
+        attempts.append({"text": text, "icon_custom_emoji_id": icon_s, **extra})
+    if style:
+        attempts.append({"text": text, "style": style, **extra})
+    attempts.append({"text": text, **extra})
+
+    last_err = None
+    for kw in attempts:
+        try:
+            return InlineKeyboardButton(**kw)
+        except (TypeError, ValueError) as e:
+            last_err = e
+            continue
+    return InlineKeyboardButton(text=text, **{k: v for k, v in extra.items() if k in ("callback_data", "url", "web_app")})
 
 
-@user_router.message(SupportFSM.message, PRIVATE)
-async def support_submit(message: Message, bot: Bot, state: FSMContext):
-    await state.clear()
-    async with SessionLocal() as s:
-        user = await svc.register_user(s, message.from_user.id, message.from_user.username, message.from_user.first_name or "")
-        t = Ticket(user_id=user.id, message=message.text or message.caption or "(media)")
-        s.add(t); await s.commit(); await s.refresh(t)
-        await message.answer(f"✅ Support ticket #{t.id} created. We will reply here.")
-        await notify_admins(bot, s, f"🆘 <b>Ticket #{t.id}</b> from {mention(user)}\n{html.escape(t.message[:500])}")
+def main_menu_kb(cfg: dict | None = None) -> ReplyKeyboardMarkup:
+    """Clear 2-column menu: money actions first, then info."""
+    from app.services import button_config as btn_cfg
+
+    c = _cfg(cfg)
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [_kb_btn(c, "balance"), _kb_btn(c, "withdraw")],
+            [_kb_btn(c, "my_claims"), _kb_btn(c, "history")],
+            [_kb_btn(c, "how_to_claim"), _kb_btn(c, "help")],
+            [_kb_btn(c, "support")],
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Menu · Balance · Withdraw · Claims…",
+    )
 
 
-@user_router.message(PRIVATE, F.text)
-async def private_text(message: Message, bot: Bot, state: FSMContext):
-    """Reply-keyboard taps (labels are editable, so match against DB labels)."""
-    if (message.text or "").startswith("/"):
-        return
-    async with SessionLocal() as s:
-        buttons = await svc.get_buttons(s)
-        key = next((k for k, v in buttons.items() if v["label"] == message.text), None)
-        if not key:
-            # premium emoji id helper for admins sending an emoji
-            if await is_admin(s, message.from_user.id):
-                ids = [e.custom_emoji_id for e in (message.entities or []) if e.type == "custom_emoji"]
-                if ids:
-                    await message.answer("Premium emoji ID: " + ", ".join(f"<code>{i}</code>" for i in ids),
-                                         parse_mode="HTML"); return
-            return
-        user = await svc.register_user(s, message.from_user.id, message.from_user.username, message.from_user.first_name or "")
-        if await guard(bot, message, s, user):
-            await menu_action(bot, message, s, user, key, state)
+def nav_kb(cfg: dict | None = None) -> InlineKeyboardMarkup:
+    """Inline hub — always shown after actions so user knows next step."""
+    from app.services import button_config as btn_cfg
+
+    c = _cfg(cfg)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _ik_btn(c, "balance", callback_data="menu:balance"),
+                _ik_btn(c, "withdraw", callback_data="menu:withdraw"),
+            ],
+            [
+                _ik_btn(c, "my_claims", callback_data="menu:claims"),
+                _ik_btn(c, "history", callback_data="menu:history"),
+            ],
+            [
+                _ik_btn(c, "help", callback_data="menu:help"),
+                _ik_btn(c, "home", callback_data="menu:home"),
+            ],
+        ]
+    )
 
 
-# ---------- notify / broadcast ----------
-async def notify_qr(bot: Bot, qr_id: int, only_telegram_id: int | None = None) -> tuple[int, int]:
-    """DM CLAIM button only — QR image/link never leaks before claim."""
-    async with SessionLocal() as s:
-        qr = await s.get(QRTask, qr_id)
-        if not qr or qr.status not in ("available",):
-            return (0, 0)
-        b = await svc.get_buttons(s)
-        text = await svc.get_template(
-            s, "new_task", id=qr.id, app=html.escape(qr.app_name or "Task"),
-            reward=svc.usd(qr.reward_cents),
-            expires=qr.expires_at.strftime("%d %b %H:%M UTC") if qr.expires_at else "—")
-        if qr.description:
-            text += f"\n{html.escape(qr.description)}"
-        markup = ikb([[btn(b, "claim", callback=f"claim:{qr.id}")]])
-        if only_telegram_id:
-            targets = [only_telegram_id]
-        else:
-            targets = list((await s.scalars(select(User.telegram_id).where(
-                User.status == "active"))).all())
-        qr.notified_at = svc.now(); await s.commit()
-    sem = asyncio.Semaphore(20)
-    sent = failed = 0
-
-    async def send(tid):
-        nonlocal sent, failed
-        async with sem:
-            try:
-                await bot.send_message(tid, text, reply_markup=markup, parse_mode="HTML")
-                sent += 1
-            except Exception:
-                failed += 1
-            await asyncio.sleep(0.05)
-    await asyncio.gather(*(send(t) for t in targets))
-    await log_event(bot, f"📣 Task #{qr_id} notified: {sent} sent, {failed} failed")
-    return sent, failed
+def home_text(name: str) -> str:
+    return (
+        f"<b>Hi, {name}!</b>\n\n"
+        f"What do you want to do?\n\n"
+        f"<b>1.</b> Wait for a QR reward in private chat\n"
+        f"<b>2.</b> Tap <b>CLAIM QR</b> → scan → <b>Submit Claim</b>\n"
+        f"<b>3.</b> After approval, open <b>Balance</b> / <b>Withdraw</b>\n\n"
+        f"Use the menu below anytime."
+    )
 
 
-async def run_broadcast(bot: Bot, kind: str, text: str, file_id: str,
-                        buttons: list, created_by: str) -> Broadcast:
-    async with SessionLocal() as s:
-        targets = list((await s.scalars(select(User.telegram_id).where(
-            User.status == "active"))).all())
-    rows = [[InlineKeyboardButton(text=b["text"], url=b["url"])] for b in buttons if b.get("url")]
-    markup = ikb(rows) if rows else None
-    sem = asyncio.Semaphore(15)
-    ids, failed = [], 0
+def force_join_kb(channels, cfg: dict | None = None) -> InlineKeyboardMarkup:
+    from app.services import button_config as btn_cfg
 
-    async def send(tid):
-        nonlocal failed
-        async with sem:
-            try:
-                if kind == "photo":
-                    m = await bot.send_photo(tid, file_id, caption=text or None,
-                                             reply_markup=markup, parse_mode="HTML", request_timeout=120)
-                elif kind == "video":
-                    m = await bot.send_video(tid, file_id, caption=text or None,
-                                             reply_markup=markup, parse_mode="HTML", request_timeout=300)
-                else:
-                    m = await bot.send_message(tid, text, reply_markup=markup, parse_mode="HTML")
-                ids.append([tid, m.message_id])
-            except Exception:
-                failed += 1
-            await asyncio.sleep(0.05)
-    await asyncio.gather(*(send(t) for t in targets))
-    async with SessionLocal() as s:
-        bc = Broadcast(kind=kind, text=text, file_id=file_id, buttons_json=buttons,
-                       sent_count=len(ids), failed_count=failed, message_ids=ids,
-                       created_by=created_by)
-        s.add(bc); await s.commit(); await s.refresh(bc)
-        await svc.audit(s, created_by, "broadcast", f"#{bc.id} sent={len(ids)} failed={failed}")
-    await log_event(bot, f"📢 Broadcast #{bc.id}: {len(ids)} sent, {failed} failed")
-    return bc
-
-
-async def delete_last_broadcast(bot: Bot) -> int:
-    async with SessionLocal() as s:
-        bc = await s.scalar(select(Broadcast).order_by(Broadcast.id.desc()))
-        if not bc:
-            return 0
-        pairs = list(bc.message_ids or [])
-    deleted = 0
-    sem = asyncio.Semaphore(20)
-
-    async def delete(chat_id, message_id):
-        nonlocal deleted
-        async with sem:
-            try:
-                await bot.delete_message(chat_id, message_id); deleted += 1
-            except Exception:
-                pass
-    await asyncio.gather(*(delete(c, m) for c, m in pairs))
-    return deleted
-
-
-# ---------- manual Telegram admin panel ----------
-def admin_home_kb():
-    rows = [
-        [InlineKeyboardButton(text="📊 Dashboard", callback_data="adm:dashboard", style="primary"),
-         InlineKeyboardButton(text="🎯 Claims", callback_data="adm:claims", style="primary")],
-        [InlineKeyboardButton(text="💸 Withdrawals", callback_data="adm:withdrawals", style="success"),
-         InlineKeyboardButton(text="🔳 QR Tasks", callback_data="adm:qr", style="primary")],
-        [InlineKeyboardButton(text="➕ Create QR", callback_data="adm:qr_create", style="success"),
-         InlineKeyboardButton(text="📷 Upload QR (/qrpost)", callback_data="adm:qrpost", style="success")],
-        [InlineKeyboardButton(text="👥 Users", callback_data="adm:users"),
-         InlineKeyboardButton(text="🆘 Tickets", callback_data="adm:tickets")],
-        [InlineKeyboardButton(text="📢 Broadcast", callback_data="adm:broadcast", style="primary"),
-         InlineKeyboardButton(text="🗑 Delete Last Broadcast", callback_data="adm:del_broadcast", style="danger")],
-        [InlineKeyboardButton(text="📺 Channels", callback_data="adm:channels"),
-         InlineKeyboardButton(text="⚙️ Settings", callback_data="adm:settings")],
-        [InlineKeyboardButton(text="🔘 Button Labels", callback_data="adm:buttons"),
-         InlineKeyboardButton(text="📝 Templates", callback_data="adm:templates")],
-        [InlineKeyboardButton(text="🎛 QR Quick Defaults", callback_data="adm:defaults"),
-         InlineKeyboardButton(text="❌ Close", callback_data="cancel", style="danger")],
-    ]
-    return ikb(rows)
-
-
-async def require_admin(obj) -> bool:
-    async with SessionLocal() as s:
-        ok = await is_admin(s, obj.from_user.id)
-    if not ok:
-        if isinstance(obj, CallbackQuery):
-            await obj.answer("Admins only", show_alert=True)
-        else:
-            await obj.answer("🚫 Admins only.")
-    return ok
-
-
-@admin_router.message(Command("admin", "panel"), PRIVATE)
-async def cmd_admin(message: Message):
-    if not await require_admin(message):
-        return
-    await message.answer("🛠 <b>Admin Panel</b>", parse_mode="HTML", reply_markup=admin_home_kb())
-
-
-@admin_router.message(Command("eid"), PRIVATE)
-async def cmd_eid(message: Message):
-    if not await require_admin(message):
-        return
-    await message.answer("Send any premium emoji here and I will reply with its ID.\n"
-                         "Use it in web admin → Buttons → premium emoji ID, or in templates as "
-                         "<code>[[emoji:ID:🔥]]</code>.", parse_mode="HTML")
-
-
-@admin_router.message(Command("qrpost"), PRIVATE)
-async def cmd_qrpost(message: Message, state: FSMContext):
-    if not await require_admin(message):
-        return
-    await state.set_state(QRPostFSM.photo)
-    async with SessionLocal() as s:
-        st = await svc.get_settings_map(s)
-    await message.answer(
-        f"📷 Send the QR photo now.\nDefaults: app <b>{html.escape(st['qr_default_app'] or '—')}</b> · "
-        f"reward <b>{svc.usd(int(st['qr_default_reward_cents']))}</b> · "
-        f"expiry <b>{st['qr_default_expiry_minutes']} min</b>\n"
-        "It will be created and DMed to all active users with a CLAIM button.",
-        parse_mode="HTML")
-
-
-@admin_router.message(QRPostFSM.photo, PRIVATE, F.photo)
-async def qrpost_photo(message: Message, bot: Bot, state: FSMContext):
-    await state.clear()
-    if not await require_admin(message):
-        return
-    async with SessionLocal() as s:
-        st = await svc.get_settings_map(s)
-        qr = await svc.create_qr(
-            s, app_name=st["qr_default_app"], reward_cents=int(st["qr_default_reward_cents"]),
-            expiry_minutes=int(st["qr_default_expiry_minutes"]), payment_link=st["qr_default_link"],
-            campaign=st["qr_default_campaign"], description=st["qr_default_description"],
-            image_file_id=message.photo[-1].file_id, created_by=str(message.from_user.id))
-        await svc.audit(s, str(message.from_user.id), "qr_create_qrpost", f"#{qr.id}")
-    await message.answer(f"✅ Task #{qr.id} created. Notifying users…")
-    sent, failed = await notify_qr(bot, qr.id)
-    await message.answer(f"📣 Notified {sent} users ({failed} failed).")
-
-
-@admin_router.callback_query(F.data == "adm:home")
-async def adm_home(cb: CallbackQuery):
-    if await require_admin(cb):
-        await cb.message.answer("🛠 <b>Admin Panel</b>", parse_mode="HTML", reply_markup=admin_home_kb())
-    await cb.answer()
-
-
-@admin_router.callback_query(F.data == "adm:dashboard")
-async def adm_dashboard(cb: CallbackQuery):
-    if not await require_admin(cb):
-        return
-    async with SessionLocal() as s:
-        st = await svc.dashboard_stats(s)
-    await cb.message.answer(
-        f"📊 <b>Dashboard</b>\nUsers: {st['users']} (today {st['users_today']})\n"
-        f"QR available/total: {st['qr_available']}/{st['qr_total']}\n"
-        f"Pending claims: {st['claims_pending']} · Pending withdrawals: {st['withdrawals_pending']}\n"
-        f"Open tickets: {st['tickets_open']}\nCredited: {svc.usd(st['credited_cents'])} · "
-        f"Paid out: {svc.usd(st['paid_cents'])} · Wallet liability: {svc.usd(st['wallet_cents'])}",
-        parse_mode="HTML", reply_markup=admin_home_kb())
-    await cb.answer()
-
-
-@admin_router.callback_query(F.data.in_({"adm:claims", "adm:withdrawals", "adm:qr", "adm:users", "adm:tickets"}))
-async def adm_lists(cb: CallbackQuery):
-    if not await require_admin(cb):
-        return
-    kind = cb.data.split(":")[1]
-    async with SessionLocal() as s:
-        if kind == "claims":
-            rows = (await s.scalars(select(Claim).order_by(Claim.id.desc()).limit(10))).all()
-            lines = ["🎯 <b>Recent claims</b>"] + [
-                f"#{c.id} task {c.qr_id} user {c.user_id} {svc.usd(c.reward_cents)} · {c.status}" for c in rows]
-            kb_rows = [[InlineKeyboardButton(text=f"✅ #{c.id}", callback_data=f"adm:claim:approved:{c.id}", style="success"),
-                        InlineKeyboardButton(text=f"⏸ #{c.id}", callback_data=f"adm:claim:hold:{c.id}"),
-                        InlineKeyboardButton(text=f"❌ #{c.id}", callback_data=f"adm:claim:rejected:{c.id}", style="danger")]
-                       for c in rows if c.status in ("submitted", "hold")]
-        elif kind == "withdrawals":
-            rows = (await s.scalars(select(Withdrawal).order_by(Withdrawal.id.desc()).limit(10))).all()
-            lines = ["💸 <b>Recent withdrawals</b>"] + [
-                f"#{w.id} user {w.user_id} {svc.usd(w.amount_cents)} {w.method} <code>{html.escape(w.destination)}</code> · {w.status}" for w in rows]
-            kb_rows = [[InlineKeyboardButton(text=f"✅ Paid #{w.id}", callback_data=f"adm:wd:paid:{w.id}", style="success"),
-                        InlineKeyboardButton(text=f"❌ Refund #{w.id}", callback_data=f"adm:wd:rejected:{w.id}", style="danger")]
-                       for w in rows if w.status == "pending"]
-        elif kind == "qr":
-            rows = (await s.scalars(select(QRTask).order_by(QRTask.id.desc()).limit(10))).all()
-            lines = ["🔳 <b>Recent QR tasks</b>"] + [
-                f"#{q.id} {html.escape(q.app_name)} {svc.usd(q.reward_cents)} · {q.status}" for q in rows]
-            kb_rows = [[InlineKeyboardButton(text=f"📣 Notify #{q.id}", callback_data=f"adm:qr_notify:{q.id}", style="primary"),
-                        InlineKeyboardButton(text=f"🚫 Disable #{q.id}", callback_data=f"adm:qr_disable:{q.id}", style="danger")]
-                       for q in rows if q.status == "available"]
-        elif kind == "users":
-            rows = (await s.scalars(select(User).order_by(User.id.desc()).limit(10))).all()
-            total = await s.scalar(select(func.count()).select_from(User))
-            lines = [f"👥 <b>Users ({total})</b>"] + [
-                f"{mention(u)} <code>{u.telegram_id}</code> {svc.usd(u.balance_cents)} · {u.status}" for u in rows]
-            kb_rows = []
-        else:
-            rows = (await s.scalars(select(Ticket).order_by(Ticket.id.desc()).limit(10))).all()
-            lines = ["🆘 <b>Tickets</b>"] + [f"#{t.id} user {t.user_id} · {t.status} · {html.escape(t.message[:80])}" for t in rows]
-            kb_rows = [[InlineKeyboardButton(text=f"↩️ Reply #{t.id}", callback_data=f"adm:ticket_reply:{t.id}", style="primary")]
-                       for t in rows if t.status == "open"]
-    kb_rows.append([InlineKeyboardButton(text="⬅️ Admin Home", callback_data="adm:home")])
-    await cb.message.answer("\n".join(lines) or "Empty", parse_mode="HTML", reply_markup=ikb(kb_rows))
-    await cb.answer()
-
-
-@admin_router.callback_query(F.data.startswith("adm:claim:"))
-async def adm_claim_decide(cb: CallbackQuery, bot: Bot):
-    if not await require_admin(cb):
-        return
-    _, _, decision, cid = cb.data.split(":")
-    async with SessionLocal() as s:
-        claim = await svc.decide_claim(s, int(cid), decision)
-        user = await s.get(User, claim.user_id)
-        await svc.audit(s, str(cb.from_user.id), f"claim_{decision}", f"#{cid}")
-        key = {"approved": "claim_approved", "rejected": "claim_rejected", "hold": "claim_hold"}[decision]
-        text = await svc.get_template(s, key, id=claim.qr_id, reward=svc.usd(claim.reward_cents),
-                                      balance=svc.usd(user.balance_cents), note="")
-    try:
-        await bot.send_message(user.telegram_id, text, parse_mode="HTML")
-    except Exception:
-        pass
-    await log_event(bot, f"🎯 Claim #{cid} {decision} by admin {cb.from_user.id}")
-    await cb.answer(f"Claim {decision}")
-    await cb.message.answer(f"✅ Claim #{cid} → {decision}", reply_markup=admin_home_kb())
-
-
-@admin_router.callback_query(F.data.startswith("adm:wd:"))
-async def adm_wd_decide(cb: CallbackQuery, bot: Bot):
-    if not await require_admin(cb):
-        return
-    _, _, decision, wid = cb.data.split(":")
-    async with SessionLocal() as s:
-        w = await svc.decide_withdrawal(s, int(wid), decision)
-        user = await s.get(User, w.user_id)
-        await svc.audit(s, str(cb.from_user.id), f"withdrawal_{decision}", f"#{wid}")
-        key = "withdraw_paid" if decision == "paid" else "withdraw_rejected"
-        text = await svc.get_template(s, key, id=w.id, amount=svc.usd(w.amount_cents))
-    try:
-        await bot.send_message(user.telegram_id, text, parse_mode="HTML")
-    except Exception:
-        pass
-    await log_event(bot, f"💸 Withdrawal #{wid} {decision} by admin {cb.from_user.id}")
-    await cb.answer(f"Withdrawal {decision}")
-    await cb.message.answer(f"✅ Withdrawal #{wid} → {decision}", reply_markup=admin_home_kb())
-
-
-@admin_router.callback_query(F.data.startswith("adm:qr_notify:"))
-async def adm_qr_notify(cb: CallbackQuery, bot: Bot):
-    if not await require_admin(cb):
-        return
-    await cb.answer("Notifying…")
-    sent, failed = await notify_qr(bot, int(cb.data.split(":")[2]))
-    await cb.message.answer(f"📣 Sent {sent}, failed {failed}", reply_markup=admin_home_kb())
-
-
-@admin_router.callback_query(F.data.startswith("adm:qr_disable:"))
-async def adm_qr_disable(cb: CallbackQuery):
-    if not await require_admin(cb):
-        return
-    async with SessionLocal() as s:
-        qr = await s.get(QRTask, int(cb.data.split(":")[2]))
-        if qr and qr.status == "available":
-            qr.status = "disabled"; await s.commit()
-    await cb.answer("Disabled")
-    await cb.message.answer("🚫 QR disabled.", reply_markup=admin_home_kb())
-
-
-@admin_router.callback_query(F.data == "adm:qrpost")
-async def adm_qrpost_btn(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(QRPostFSM.photo)
-    await cb.message.answer("📷 Send the QR photo now (saved defaults will be used).")
-    await cb.answer()
-
-
-@admin_router.callback_query(F.data == "adm:qr_create")
-async def adm_qr_create(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(AdminFSM.qr_app)
-    await cb.message.answer("App name? (e.g. Paytm) — send - to skip")
-    await cb.answer()
-
-
-@admin_router.message(AdminFSM.qr_app, PRIVATE)
-async def adm_qr_app(message: Message, state: FSMContext):
-    await state.update_data(app="" if message.text.strip() == "-" else message.text.strip())
-    await state.set_state(AdminFSM.qr_reward)
-    await message.answer("Reward in USD? Example: 0.50")
-
-
-@admin_router.message(AdminFSM.qr_reward, PRIVATE)
-async def adm_qr_reward(message: Message, state: FSMContext):
-    try:
-        cents = svc.parse_usd_to_cents(message.text or "")
-    except ValueError as e:
-        await message.answer(f"⚠️ {e}"); return
-    await state.update_data(reward_cents=cents)
-    await state.set_state(AdminFSM.qr_link)
-    await message.answer("Payment link? Send - for none")
-
-
-@admin_router.message(AdminFSM.qr_link, PRIVATE)
-async def adm_qr_link(message: Message, state: FSMContext):
-    await state.update_data(link="" if message.text.strip() == "-" else message.text.strip())
-    await state.set_state(AdminFSM.qr_expiry)
-    await message.answer("Expiry in minutes? Example: 60")
-
-
-@admin_router.message(AdminFSM.qr_expiry, PRIVATE)
-async def adm_qr_expiry(message: Message, state: FSMContext):
-    if not (message.text or "").strip().isdigit():
-        await message.answer("⚠️ Send minutes as a number."); return
-    await state.update_data(expiry=int(message.text.strip()))
-    await state.set_state(AdminFSM.qr_image)
-    await message.answer("Send QR photo, or send - to create without image.")
-
-
-@admin_router.message(AdminFSM.qr_image, PRIVATE)
-async def adm_qr_image(message: Message, bot: Bot, state: FSMContext):
-    data = await state.get_data(); await state.clear()
-    file_id = message.photo[-1].file_id if message.photo else ""
-    async with SessionLocal() as s:
-        qr = await svc.create_qr(s, app_name=data["app"], reward_cents=data["reward_cents"],
-                                 expiry_minutes=data["expiry"], payment_link=data["link"],
-                                 image_file_id=file_id, created_by=str(message.from_user.id))
-    await message.answer(f"✅ Task #{qr.id} created.",
-                         reply_markup=ikb([[InlineKeyboardButton(text="📣 Notify All", callback_data=f"adm:qr_notify:{qr.id}", style="success")],
-                                           [InlineKeyboardButton(text="⬅️ Admin Home", callback_data="adm:home")]]))
-
-
-@admin_router.callback_query(F.data == "adm:broadcast")
-async def adm_broadcast(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(AdminFSM.broadcast_media)
-    await cb.message.answer("📢 Send broadcast text, photo or video (caption = text).")
-    await cb.answer()
-
-
-@admin_router.message(AdminFSM.broadcast_media, PRIVATE)
-async def adm_broadcast_media(message: Message, state: FSMContext):
-    kind = "photo" if message.photo else "video" if message.video else "text"
-    file_id = (message.photo[-1].file_id if message.photo else
-               message.video.file_id if message.video else "")
-    await state.update_data(kind=kind, file_id=file_id,
-                            text=message.caption or message.text or "")
-    await state.set_state(AdminFSM.broadcast_buttons)
-    await message.answer("Optional URL buttons: one per line as <code>Label | https://…</code>\nSend - for none.",
-                         parse_mode="HTML")
-
-
-@admin_router.message(AdminFSM.broadcast_buttons, PRIVATE)
-async def adm_broadcast_go(message: Message, bot: Bot, state: FSMContext):
-    data = await state.get_data(); await state.clear()
+    c = _cfg(cfg)
     buttons = []
-    if (message.text or "").strip() != "-":
-        for line in (message.text or "").splitlines():
-            if "|" in line:
-                label, url = [p.strip() for p in line.split("|", 1)]
-                if url.startswith("http"):
-                    buttons.append({"text": label, "url": url})
-    await message.answer("📢 Broadcasting… large videos may take a while.")
-    bc = await run_broadcast(bot, data["kind"], data["text"], data["file_id"], buttons,
-                             str(message.from_user.id))
-    await message.answer(f"✅ Broadcast #{bc.id}: {bc.sent_count} sent, {bc.failed_count} failed.",
-                         reply_markup=admin_home_kb())
+    for ch in channels:
+        url = ch.invite_url
+        if not url and ch.username:
+            url = f"https://t.me/{ch.username.lstrip('@')}"
+        if url:
+            buttons.append(
+                [
+                    InlineKeyboardButton(
+                        text=f"📢 Join · {ch.title}",
+                        url=url,
+                        style="primary",
+                    )
+                ]
+            )
+    buttons.append(
+        [_ik_btn(c, "check_join", callback_data="check_membership")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-@admin_router.callback_query(F.data == "adm:del_broadcast")
-async def adm_del_broadcast(cb: CallbackQuery, bot: Bot):
-    if not await require_admin(cb):
-        return
-    await cb.answer("Deleting…")
-    n = await delete_last_broadcast(bot)
-    await cb.message.answer(f"🗑 Deleted {n} messages from last broadcast.", reply_markup=admin_home_kb())
+
+def claim_flow_kb(code: str, payment_link: str | None = None, cfg: dict | None = None) -> InlineKeyboardMarkup:
+    """Submit + Cancel, plus optional Open Link button."""
+    from app.services import button_config as btn_cfg
+    c = _cfg(cfg)
+    rows = []
+    if payment_link:
+        rows.append([_ik_btn(c, "open_link", url=payment_link)])
+    rows.append([
+        _ik_btn(c, "submit_claim", callback_data=f"submit_claim:{code}"),
+    ])
+    rows.append([
+        _ik_btn(c, "cancel", callback_data="cancel_claim"),
+        _ik_btn(c, "home", callback_data="menu:home"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-@admin_router.callback_query(F.data.in_({"adm:channels", "adm:settings", "adm:buttons", "adm:templates", "adm:defaults"}))
-async def adm_config_lists(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    kind = cb.data.split(":")[1]
-    async with SessionLocal() as s:
-        if kind == "channels":
-            rows = (await s.scalars(select(Channel))).all()
-            lines = ["📺 <b>Force-join channels</b>"] + [
-                f"#{c.id} {html.escape(c.title)} <code>{c.chat_id}</code> [{c.scope}] {'on' if c.is_active else 'off'}" for c in rows]
-            kb = [[InlineKeyboardButton(text="➕ Add Channel", callback_data="adm:channel_add", style="success")]]
-            kb += [[InlineKeyboardButton(text=f"🗑 #{c.id}", callback_data=f"adm:channel_del:{c.id}", style="danger")] for c in rows]
-        elif kind == "settings":
-            st = await svc.get_settings_map(s)
-            lines = ["⚙️ <b>Settings</b> (tap to edit)"]
-            kb = [[InlineKeyboardButton(text=f"{k} = {str(v)[:24]}", callback_data=f"adm:setting:{k}")]
-                  for k, v in st.items()]
-        elif kind == "defaults":
-            st = await svc.get_settings_map(s)
-            keys = [k for k in st if k.startswith("qr_default_")]
-            lines = ["🎛 <b>QR quick defaults</b> (tap to edit)"]
-            kb = [[InlineKeyboardButton(text=f"{k} = {str(st[k])[:24]}", callback_data=f"adm:setting:{k}")]
-                  for k in keys]
-        elif kind == "buttons":
-            b = await svc.get_buttons(s)
-            lines = ["🔘 <b>Button labels</b> (tap, then send new label; edits apply on next /start)"]
-            kb = [[InlineKeyboardButton(text=f"{k}: {v['label']}", callback_data=f"adm:button:{k}")]
-                  for k, v in b.items()]
-        else:
-            from .models import Template
-            rows = (await s.scalars(select(Template))).all()
-            lines = ["📝 <b>Templates</b> (tap, then send new text)"]
-            kb = [[InlineKeyboardButton(text=t.key, callback_data=f"adm:template:{t.key}")] for t in rows]
-    kb.append([InlineKeyboardButton(text="⬅️ Admin Home", callback_data="adm:home")])
-    await cb.message.answer("\n".join(lines), parse_mode="HTML", reply_markup=ikb(kb))
-    await cb.answer()
+def notify_claim_kb(code: str, payment_link: str | None = None, cfg: dict | None = None) -> InlineKeyboardMarkup:
+    """Public notify: only CLAIM — no link/QR until user wins the claim race."""
+    from app.services import button_config as btn_cfg
+    c = _cfg(cfg)
+    rows = [[_ik_btn(c, "claim_qr", callback_data=f"claim:{code}")]]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-@admin_router.callback_query(F.data == "adm:channel_add")
-async def adm_channel_add(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(AdminFSM.channel_add)
-    await cb.message.answer("Send: <code>chat_id | Title | https://t.me/… | bot</code>\n"
-                            "Last field: bot or group. Bot must be admin in that channel.",
-                            parse_mode="HTML")
-    await cb.answer()
+def claim_button(code: str, cfg: dict | None = None) -> InlineKeyboardMarkup:
+    from app.services import button_config as btn_cfg
+
+    c = _cfg(cfg)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[_ik_btn(c, "claim_qr", callback_data=f"claim:{code}")]]
+    )
 
 
-@admin_router.message(AdminFSM.channel_add, PRIVATE)
-async def adm_channel_save(message: Message, state: FSMContext):
-    await state.clear()
-    parts = [p.strip() for p in (message.text or "").split("|")]
-    if len(parts) < 3 or not parts[0].lstrip("-").isdigit():
-        await message.answer("⚠️ Format: chat_id | Title | invite link | bot"); return
-    async with SessionLocal() as s:
-        s.add(Channel(chat_id=int(parts[0]), title=parts[1], invite_link=parts[2],
-                      scope=parts[3] if len(parts) > 3 and parts[3] in ("bot", "group") else "bot"))
-        await s.commit()
-    await message.answer("✅ Channel added.", reply_markup=admin_home_kb())
+def submit_claim_button(code: str, cfg: dict | None = None) -> InlineKeyboardMarkup:
+    from app.services import button_config as btn_cfg
+
+    c = _cfg(cfg)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [_ik_btn(c, "submit_claim", callback_data=f"submit_claim:{code}")],
+            [_ik_btn(c, "cancel", callback_data="cancel_claim")],
+        ]
+    )
 
 
-@admin_router.callback_query(F.data.startswith("adm:channel_del:"))
-async def adm_channel_del(cb: CallbackQuery):
-    if not await require_admin(cb):
-        return
-    async with SessionLocal() as s:
-        ch = await s.get(Channel, int(cb.data.split(":")[2]))
-        if ch:
-            await s.delete(ch); await s.commit()
-    await cb.answer("Deleted")
+def withdraw_cancel_kb() -> InlineKeyboardMarkup:
+    """Shown under withdraw prompts so user can exit anytime."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _ik_btn(c, "cancel", callback_data="payout:cancel")
+            ]
+        ]
+    )
 
 
-@admin_router.callback_query(F.data.startswith("adm:setting:"))
-async def adm_setting_edit(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    key = cb.data.split(":", 2)[2]
-    await state.set_state(AdminFSM.setting_value)
-    await state.update_data(setting_key=key)
-    await cb.message.answer(f"Send new value for <code>{key}</code>:", parse_mode="HTML")
-    await cb.answer()
+def payout_method_kb(cfg: dict | None = None) -> InlineKeyboardMarkup:
+    from app.services import button_config as btn_cfg
+    c = _cfg(cfg)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [_ik_btn(c, "upi", callback_data="payout:upi")],
+            [_ik_btn(c, "binance", callback_data="payout:binance")],
+            [_ik_btn(c, "cancel", callback_data="payout:cancel")],
+        ]
+    )
 
 
-@admin_router.message(AdminFSM.setting_value, PRIVATE)
-async def adm_setting_save(message: Message, state: FSMContext):
-    data = await state.get_data(); await state.clear()
-    async with SessionLocal() as s:
-        await svc.set_setting(s, data["setting_key"], message.text or "")
-    await message.answer("✅ Saved.", reply_markup=admin_home_kb())
+def after_claim_kb(cfg: dict | None = None) -> InlineKeyboardMarkup:
+    from app.services import button_config as btn_cfg
+    c = _cfg(cfg)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _ik_btn(c, "view_balance", callback_data="menu:balance"),
+                _ik_btn(c, "withdraw", callback_data="menu:withdraw"),
+            ],
+            [_ik_btn(c, "my_claims", callback_data="menu:claims")],
+        ]
+    )
 
 
-@admin_router.callback_query(F.data.startswith("adm:button:"))
-async def adm_button_edit(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(AdminFSM.button_label)
-    await state.update_data(button_key=cb.data.split(":", 2)[2])
-    await cb.message.answer("Send new label. Optional suffix: <code>| primary</code> / <code>| success</code> / "
-                            "<code>| danger</code> and premium emoji as <code>| emoji:ID</code>.",
-                            parse_mode="HTML")
-    await cb.answer()
+# ---------------------------------------------------------------------------
+# FSM
+# ---------------------------------------------------------------------------
+
+class WithdrawStates(StatesGroup):
+    waiting_amount = State()
+    waiting_payout_details = State()
 
 
-@admin_router.message(AdminFSM.button_label, PRIVATE)
-async def adm_button_save(message: Message, state: FSMContext):
-    from .models import ButtonLabel
-    data = await state.get_data(); await state.clear()
-    parts = [p.strip() for p in (message.text or "").split("|")]
-    async with SessionLocal() as s:
-        row = await s.get(ButtonLabel, data["button_key"])
-        if not row:
-            row = ButtonLabel(key=data["button_key"], label=parts[0]); s.add(row)
-        row.label = parts[0]
-        for p in parts[1:]:
-            if p in ("primary", "success", "danger", ""):
-                row.style = p
-            elif p.startswith("emoji:"):
-                row.premium_emoji_id = p.split(":", 1)[1]
-        await s.commit()
-    await message.answer("✅ Button saved. It applies on next /start.", reply_markup=admin_home_kb())
+class SupportStates(StatesGroup):
+    waiting_message = State()
 
 
-@admin_router.callback_query(F.data.startswith("adm:template:"))
-async def adm_template_edit(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(AdminFSM.template_text)
-    await state.update_data(template_key=cb.data.split(":", 2)[2])
-    await cb.message.answer("Send new template text. Placeholders like {reward} stay as-is. "
-                            "Premium emoji: <code>[[emoji:ID:🔥]]</code>", parse_mode="HTML")
-    await cb.answer()
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+async def typing(bot: Bot, chat_id: int, seconds: float = 0) -> None:
+    """No-op — typing bubbles removed for maximum response speed."""
+    return
 
 
-@admin_router.message(AdminFSM.template_text, PRIVATE)
-async def adm_template_save(message: Message, state: FSMContext):
-    from .models import Template
-    data = await state.get_data(); await state.clear()
-    async with SessionLocal() as s:
-        row = await s.get(Template, data["template_key"])
-        if row:
-            row.text = message.text or ""
-        else:
-            s.add(Template(key=data["template_key"], text=message.text or ""))
-        await s.commit()
-    await message.answer("✅ Template saved.", reply_markup=admin_home_kb())
+async def uploading_photo(bot: Bot, chat_id: int, seconds: float = 0) -> None:
+    """No-op — upload bubbles removed for maximum response speed."""
+    return
 
 
-@admin_router.callback_query(F.data.startswith("adm:ticket_reply:"))
-async def adm_ticket_reply(cb: CallbackQuery, state: FSMContext):
-    if not await require_admin(cb):
-        return
-    await state.set_state(AdminFSM.ticket_reply)
-    await state.update_data(ticket_id=int(cb.data.split(":")[2]))
-    await cb.message.answer("Send reply to user:")
-    await cb.answer()
+async def uploading_video(bot: Bot, chat_id: int, seconds: float = 0) -> None:
+    """No-op — upload bubbles removed for maximum response speed."""
+    return
 
 
-@admin_router.message(AdminFSM.ticket_reply, PRIVATE)
-async def adm_ticket_save(message: Message, bot: Bot, state: FSMContext):
-    data = await state.get_data(); await state.clear()
-    async with SessionLocal() as s:
-        t = await s.get(Ticket, data["ticket_id"])
-        if not t:
-            await message.answer("Ticket not found."); return
-        t.reply, t.status = message.text or "", "closed"
-        user = await s.get(User, t.user_id)
-        await s.commit()
+async def _send_already_claimed(
+    target,
+    bot: Bot,
+    code: str,
+    *,
+    session=None,
+    qr=None,
+) -> None:
+    """Already-claimed message with clickable claimer name + profile button."""
+    from sqlalchemy import select
+    from sqlalchemy.orm import selectinload
+    from app.models import QRClaim, QRCode as QRModel, User
+
+    claimer = None
+    code_u = code.upper().strip()
+
+    async def _load_claimer(sess) -> Optional[User]:
+        # 1) QR.claimed_by relationship
+        row = (
+            await sess.execute(
+                select(QRModel)
+                .options(selectinload(QRModel.claimed_by))
+                .where(QRModel.code == code_u)
+            )
+        ).scalar_one_or_none()
+        if row and row.claimed_by is not None:
+            return row.claimed_by
+        # 2) Direct user id on QR
+        if row and row.claimed_by_user_id:
+            u = (
+                await sess.execute(
+                    select(User).where(User.id == row.claimed_by_user_id)
+                )
+            ).scalar_one_or_none()
+            if u:
+                return u
+        # 3) Latest claim row for this QR
+        qr_id = row.id if row else None
+        if qr_id is None and qr is not None:
+            qr_id = getattr(qr, "id", None)
+        if qr_id is not None:
+            claim = (
+                await sess.execute(
+                    select(QRClaim)
+                    .options(selectinload(QRClaim.user))
+                    .where(QRClaim.qr_code_id == qr_id)
+                    .order_by(QRClaim.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if claim is not None:
+                if getattr(claim, "user", None) is not None:
+                    return claim.user
+                u = (
+                    await sess.execute(
+                        select(User).where(User.id == claim.user_id)
+                    )
+                ).scalar_one_or_none()
+                if u:
+                    return u
+        return None
+
     try:
-        await bot.send_message(user.telegram_id, f"🆘 <b>Support reply</b> (#{t.id})\n{html.escape(t.reply)}",
-                               parse_mode="HTML")
+        if session is not None:
+            claimer = await _load_claimer(session)
+        if claimer is None:
+            async with get_db_context() as sess:
+                claimer = await _load_claimer(sess)
+    except Exception:
+        logger.exception("Failed to resolve claimer for %s", code)
+        claimer = None
+
+    claimer_line = "another user"
+    buttons = []
+
+    if claimer is not None:
+        first = (claimer.first_name or "").strip()
+        last = (claimer.last_name or "").strip()
+        uname = (claimer.username or "").strip()
+        display = " ".join(x for x in (first, last) if x).strip()
+        if not display:
+            display = f"@{uname}" if uname else f"User {claimer.telegram_id}"
+        safe = (
+            display.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        )
+        if uname:
+            claimer_line = f'<a href="https://t.me/{uname}">{safe}</a>'
+            if not display.startswith("@"):
+                claimer_line += f" (<a href=\"https://t.me/{uname}\">@{uname}</a>)"
+            buttons.append(
+                [
+                    _ik_btn(
+                        _cfg(None),
+                        "open_claimer_profile",
+                        url=f"https://t.me/{uname}",
+                    )
+                ]
+            )
+        else:
+            # text_mention style link by telegram id
+            claimer_line = (
+                f'<a href="tg://user?id={claimer.telegram_id}">{safe}</a>'
+            )
+
+    buttons.append(
+        [
+            _ik_btn(_cfg(None), "balance", callback_data="menu:balance"),
+            _ik_btn(_cfg(None), "help", callback_data="menu:help"),
+        ]
+    )
+    claimer_kb = InlineKeyboardMarkup(inline_keyboard=buttons)
+
+    # Prefer admin-editable template; never attach QR image
+    try:
+        if session is not None:
+            text = await msg_tpl.get_rendered(
+                session,
+                "msg_already_claimed",
+                code=code_u,
+                claimer=claimer_line,
+            )
+        else:
+            async with get_db_context() as sess:
+                text = await msg_tpl.get_rendered(
+                    sess,
+                    "msg_already_claimed",
+                    code=code_u,
+                    claimer=claimer_line,
+                )
+    except Exception:
+        text = (
+            f"<b>Already claimed</b>\n\n"
+            f"Claimed by: {claimer_line}\n"
+            f"Code: <code>{code_u}</code>\n\n"
+            f"Only one user can claim each QR."
+        )
+    try:
+        if hasattr(target, "answer"):
+            await target.answer(
+                text, parse_mode=ParseMode.HTML, reply_markup=claimer_kb
+            )
+        else:
+            await bot.send_message(
+                chat_id=target.chat.id,
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=claimer_kb,
+            )
+    except Exception:
+        plain = (
+            f"Already claimed\n\n"
+            f"Claimed by: {getattr(claimer, 'username', None) and '@' + claimer.username or (claimer.first_name if claimer else 'another user')}\n"
+            f"Code: {code_u}\n"
+            f"Each QR can only be claimed once."
+        )
+        try:
+            if hasattr(target, "answer"):
+                await target.answer(plain, reply_markup=claimer_kb)
+            else:
+                await bot.send_message(
+                    chat_id=target.chat.id, text=plain, reply_markup=claimer_kb
+                )
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Groups: do not run user bot here
+# ---------------------------------------------------------------------------
+
+@group_guard.message(CommandStart())
+@group_guard.message(Command("start"))
+async def group_start_redirect(message: Message):
+    """In groups: no menu keyboard — point users to private chat."""
+    try:
+        async with get_db_context() as session:
+            gtxt = await msg_tpl.get_template(session, "msg_group_private_only")
+        await message.reply(
+            gtxt,
+            parse_mode=ParseMode.HTML,
+            reply_markup=ReplyKeyboardRemove(),
+        )
     except Exception:
         pass
-    await message.answer("✅ Reply sent, ticket closed.", reply_markup=admin_home_kb())
 
 
-# ---------- group help / moderation ----------
-_flood: dict = defaultdict(deque)
-
-
-async def group_cfg(s, chat_id, title=""):
-    cfg = await s.get(GroupConfig, chat_id)
-    if not cfg:
-        cfg = GroupConfig(chat_id=chat_id, title=title)
-        s.add(cfg); await s.commit(); await s.refresh(cfg)
-    return cfg
-
-
-async def chat_admin_rights(bot, chat_id, user_id):
+@group_guard.message(
+    F.text.in_(
+        {
+            "How to Claim",
+            "Balance",
+            "Wallet",
+            "My Claims",
+            "Withdraw",
+            "History",
+            "Transaction History",
+            "Support",
+            "Help",
+        }
+    )
+)
+async def group_ignore_menu(message: Message):
+    """Strip reply-keyboard spam in groups if a user still has the private menu open."""
     try:
-        m = await bot.get_chat_member(chat_id, user_id)
+        await message.reply(
+            "Menu works only in private chat with the bot.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
     except Exception:
-        return None
-    if isinstance(m, ChatMemberOwner):
-        return {"owner": True, "can_restrict_members": True, "can_delete_messages": True,
-                "can_pin_messages": True}
-    if isinstance(m, ChatMemberAdministrator):
-        return {"owner": False, "can_restrict_members": bool(m.can_restrict_members),
-                "can_delete_messages": bool(m.can_delete_messages),
-                "can_pin_messages": bool(m.can_pin_messages)}
-    return None
+        pass
 
 
-def target_id(message: Message, command: CommandObject):
-    if message.reply_to_message and message.reply_to_message.from_user:
-        return message.reply_to_message.from_user.id
-    args = (command.args or "").split()
-    for a in args:
-        if a.lstrip("-").isdigit():
-            return int(a)
-    return None
+# ---------------------------------------------------------------------------
+# /start
+# ---------------------------------------------------------------------------
 
-
-async def need_right(message, bot, right):
-    rights = await chat_admin_rights(bot, message.chat.id, message.from_user.id)
-    if not rights:
-        await message.reply("🚫 Group admins only."); return False
-    if not rights.get(right):
-        await message.reply(f"🚫 You don't have the Telegram right: {right}."); return False
-    return True
-
-
-def reverse_kb(action, user_id):
-    labels = {"unmute": "🔊 Unmute", "unban": "✅ Unban", "unwarn": "↩️ Remove Warn"}
-    return ikb([[InlineKeyboardButton(text=labels[action],
-                                      callback_data=f"grp:{action}:{user_id}", style="success")]])
-
-
-@group_router.message(Command("help", "start"), GROUP)
-async def group_help(message: Message):
-    await message.reply("🤖 <b>Group Help</b>\n/rules /notes /info /id /report /afk\n"
-                        "Admins: /warn /mute /unmute /ban /unban /kick /tban /pin /unpin "
-                        "/purge /del /lock /unlock /setwelcome /setrules /note /filter /blacklist",
-                        parse_mode="HTML")
-
-
-@group_router.message(Command("id"), GROUP)
-async def group_id(message: Message):
-    tid = message.reply_to_message.from_user.id if message.reply_to_message else message.from_user.id
-    await message.reply(f"Chat ID: <code>{message.chat.id}</code>\nUser ID: <code>{tid}</code>",
-                        parse_mode="HTML")
-
-
-@group_router.message(Command("info"), GROUP)
-async def group_info(message: Message):
-    u = message.reply_to_message.from_user if message.reply_to_message else message.from_user
-    async with SessionLocal() as s:
-        warns = await s.scalar(select(func.count()).select_from(Warn).where(
-            Warn.chat_id == message.chat.id, Warn.telegram_id == u.id)) or 0
-    await message.reply(f"👤 {html.escape(u.full_name)}\nID: <code>{u.id}</code>\n"
-                        f"Username: @{u.username or '—'}\nWarns: {warns}", parse_mode="HTML")
-
-
-@group_router.message(Command("rules"), GROUP)
-async def group_rules(message: Message):
-    async with SessionLocal() as s:
-        cfg = await group_cfg(s, message.chat.id, message.chat.title or "")
-    await message.reply("📜 <b>Rules</b>\n" + html.escape(cfg.rules or "No rules set yet."),
-                        parse_mode="HTML")
-
-
-@group_router.message(Command("setrules", "setwelcome", "setgoodbye"), GROUP)
-async def group_set_text(message: Message, bot: Bot, command: CommandObject):
-    if not await need_right(message, bot, "can_delete_messages"):
+@router.message(CommandStart())
+@router.message(Command("start"))
+async def cmd_start(message: Message, bot: Bot):
+    """Welcome + menu. Always answers in private chat."""
+    if not message.from_user:
         return
-    async with SessionLocal() as s:
-        cfg = await group_cfg(s, message.chat.id, message.chat.title or "")
-        field = {"setrules": "rules", "setwelcome": "welcome", "setgoodbye": "goodbye"}[command.command]
-        setattr(cfg, field, command.args or "")
-        await s.commit()
-    await message.reply("✅ Saved.")
-
-
-@group_router.message(Command("warn", "unwarn", "mute", "unmute", "ban", "unban", "kick", "tban"), GROUP)
-async def group_moderate(message: Message, bot: Bot, command: CommandObject):
-    if not await need_right(message, bot, "can_restrict_members"):
-        return
-    tid = target_id(message, command)
-    if not tid:
-        await message.reply("Reply to the user's message or pass their numeric ID."); return
-    cmd = command.command
+    chat_id = message.chat.id
+    name = message.from_user.first_name or "there"
+    cfg = None
     try:
-        if cmd == "warn":
-            async with SessionLocal() as s:
-                s.add(Warn(chat_id=message.chat.id, telegram_id=tid, reason=command.args or ""))
-                await s.commit()
-                count = await s.scalar(select(func.count()).select_from(Warn).where(
-                    Warn.chat_id == message.chat.id, Warn.telegram_id == tid))
-            await message.reply(f"⚠️ Warned <code>{tid}</code> ({count}/3)", parse_mode="HTML",
-                                reply_markup=reverse_kb("unwarn", tid))
-            if count >= 3:
-                await bot.ban_chat_member(message.chat.id, tid)
-                await message.reply("🚫 3 warns — banned.")
-        elif cmd == "unwarn":
-            async with SessionLocal() as s:
-                w = await s.scalar(select(Warn).where(Warn.chat_id == message.chat.id,
-                                   Warn.telegram_id == tid).order_by(Warn.id.desc()))
-                if w:
-                    await s.delete(w); await s.commit()
-            await message.reply("↩️ Warn removed.")
-        elif cmd == "mute":
-            from aiogram.types import ChatPermissions
-            await bot.restrict_chat_member(message.chat.id, tid,
-                                           ChatPermissions(can_send_messages=False))
-            await message.reply(f"🔇 Muted <code>{tid}</code>", parse_mode="HTML",
-                                reply_markup=reverse_kb("unmute", tid))
-        elif cmd == "unmute":
-            from aiogram.types import ChatPermissions
-            await bot.restrict_chat_member(message.chat.id, tid, ChatPermissions(
-                can_send_messages=True, can_send_photos=True, can_send_videos=True,
-                can_send_documents=True, can_send_other_messages=True,
-                can_add_web_page_previews=True))
-            await message.reply("🔊 Unmuted.")
-        elif cmd in ("ban", "tban"):
-            until = None
-            if cmd == "tban":
-                mins = next((int(a) for a in (command.args or "").split() if a.isdigit()), 60)
-                until = int(time.time()) + mins * 60
-            await bot.ban_chat_member(message.chat.id, tid, until_date=until)
-            await message.reply(f"🚫 Banned <code>{tid}</code>" + (" (temporary)" if until else ""),
-                                parse_mode="HTML", reply_markup=reverse_kb("unban", tid))
-        elif cmd == "unban":
-            await bot.unban_chat_member(message.chat.id, tid, only_if_banned=True)
-            await message.reply("✅ Unbanned.")
-        elif cmd == "kick":
-            await bot.ban_chat_member(message.chat.id, tid)
-            await bot.unban_chat_member(message.chat.id, tid, only_if_banned=True)
-            await message.reply("👢 Kicked.")
-    except Exception as e:
-        await message.reply(f"⚠️ Failed: {html.escape(str(e))[:200]}")
-    await log_event(bot, f"🛡 Group {message.chat.id}: /{cmd} {tid} by {message.from_user.id}")
-
-
-@group_router.callback_query(F.data.startswith("grp:"))
-async def group_reverse(cb: CallbackQuery, bot: Bot):
-    _, action, tid = cb.data.split(":")
-    rights = await chat_admin_rights(bot, cb.message.chat.id, cb.from_user.id)
-    if not rights or not rights.get("can_restrict_members"):
-        await cb.answer("You need restrict-members right", show_alert=True); return
-    try:
-        if action == "unmute":
-            from aiogram.types import ChatPermissions
-            await bot.restrict_chat_member(cb.message.chat.id, int(tid), ChatPermissions(
-                can_send_messages=True, can_send_photos=True, can_send_videos=True,
-                can_send_documents=True, can_send_other_messages=True,
-                can_add_web_page_previews=True))
-        elif action == "unban":
-            await bot.unban_chat_member(cb.message.chat.id, int(tid), only_if_banned=True)
-        elif action == "unwarn":
-            async with SessionLocal() as s:
-                w = await s.scalar(select(Warn).where(Warn.chat_id == cb.message.chat.id,
-                                   Warn.telegram_id == int(tid)).order_by(Warn.id.desc()))
-                if w:
-                    await s.delete(w); await s.commit()
-        await cb.answer("Done")
-        await cb.message.answer(f"✅ {action} done for <code>{tid}</code>", parse_mode="HTML")
-    except Exception as e:
-        await cb.answer(str(e)[:150], show_alert=True)
-
-
-@group_router.message(Command("pin", "unpin"), GROUP)
-async def group_pin(message: Message, bot: Bot, command: CommandObject):
-    if not await need_right(message, bot, "can_pin_messages"):
-        return
-    try:
-        if command.command == "pin" and message.reply_to_message:
-            await bot.pin_chat_message(message.chat.id, message.reply_to_message.message_id)
-            await message.reply("📌 Pinned.")
-        elif command.command == "unpin":
-            await bot.unpin_chat_message(message.chat.id)
-            await message.reply("📌 Unpinned.")
-        else:
-            await message.reply("Reply to a message to pin it.")
-    except Exception as e:
-        await message.reply(f"⚠️ {html.escape(str(e))[:200]}")
-
-
-@group_router.message(Command("del", "purge"), GROUP)
-async def group_delete(message: Message, bot: Bot, command: CommandObject):
-    if not await need_right(message, bot, "can_delete_messages"):
-        return
-    if command.command == "del" and message.reply_to_message:
-        await bot.delete_message(message.chat.id, message.reply_to_message.message_id)
-        await message.delete()
-        return
-    n = min(int((command.args or "10").split()[0]) if (command.args or "").split() and
-            (command.args or "").split()[0].isdigit() else 10, 100)
-    ids = list(range(message.message_id - n, message.message_id + 1))
-    try:
-        await bot.delete_messages(message.chat.id, ids)
+        cfg = await load_btn_cfg()
     except Exception:
-        for mid in ids:
+        cfg = None
+
+    try:
+        async with get_db_context() as session:
+            await user_service.get_or_create_user(
+                session,
+                telegram_id=message.from_user.id,
+                username=message.from_user.username,
+                first_name=message.from_user.first_name,
+                last_name=message.from_user.last_name,
+            )
+            # Force-join (timeout so /start never hangs)
             try:
-                await bot.delete_message(message.chat.id, mid)
+                force_enabled = await force_join_service.is_force_join_enabled(session)
+                if force_enabled:
+                    channels = await force_join_service.get_active_required_channels(session)
+                    if channels:
+                        try:
+                            all_ok, missing = await asyncio.wait_for(
+                                force_join_service.check_membership(
+                                    bot, message.from_user.id, channels
+                                ),
+                                timeout=6.0,
+                            )
+                        except asyncio.TimeoutError:
+                            all_ok, missing = True, []
+                        if not all_ok and missing:
+                            fj = await msg_tpl.get_template(session, "msg_force_join")
+                            try:
+                                await message.answer(
+                                    fj,
+                                    parse_mode=ParseMode.HTML,
+                                    reply_markup=force_join_kb(missing, cfg),
+                                )
+                            except Exception:
+                                await message.answer(
+                                    f"{pe('lock')} Please join the required channels first.",
+                                    reply_markup=force_join_kb(missing, cfg),
+                                )
+                            return
+            except Exception:
+                logger.exception("force join check failed on /start")
+
+            try:
+                from app.services.activity_log import log_user
+                await log_user(
+                    "USER_START",
+                    telegram_id=message.from_user.id,
+                    username=message.from_user.username,
+                    name=message.from_user.first_name,
+                    bot=bot,
+                )
             except Exception:
                 pass
 
+            # Always use Bot Messages templates (admin panel edits apply here)
+            body = await msg_tpl.get_template(session, "msg_welcome_body")
+            text = await msg_tpl.get_rendered(
+                session, "msg_welcome", name=name, welcome_body=body
+            )
+    except Exception:
+        logger.exception("/start db failed for %s", message.from_user.id)
+        text = (
+            f"<b>Welcome, {name}!</b>\n\n"
+            "Use the menu below to claim rewards, check balance, and withdraw."
+        )
 
-@group_router.message(Command("lock", "unlock", "antilink", "antiflood"), GROUP)
-async def group_locks(message: Message, bot: Bot, command: CommandObject):
-    if not await need_right(message, bot, "can_delete_messages"):
-        return
-    arg = (command.args or "").strip().lower()
-    async with SessionLocal() as s:
-        cfg = await group_cfg(s, message.chat.id, message.chat.title or "")
-        if command.command == "antilink":
-            cfg.antilink = arg != "off"
-        elif command.command == "antiflood":
-            cfg.antiflood = arg != "off"
-        else:
-            locks = dict(cfg.locks or {})
-            locks[arg or "all"] = command.command == "lock"
-            cfg.locks = locks
-        await s.commit()
-    await message.reply("✅ Updated.")
-
-
-@group_router.message(Command("note", "notes", "filter", "blacklist"), GROUP)
-async def group_notes(message: Message, bot: Bot, command: CommandObject):
-    args = (command.args or "").strip()
-    async with SessionLocal() as s:
-        if command.command == "notes":
-            rows = (await s.scalars(select(Note).where(Note.chat_id == message.chat.id))).all()
-            await message.reply("🗒 Notes: " + (", ".join(f"#{n.name}" for n in rows) or "none"))
-            return
-        if not await need_right(message, bot, "can_delete_messages"):
-            return
-        if command.command == "note":
-            name, _, text = args.partition(" ")
-            if not name or not text:
-                await message.reply("Usage: /note name text"); return
-            old = await s.scalar(select(Note).where(Note.chat_id == message.chat.id, Note.name == name))
-            if old:
-                old.text = text
-            else:
-                s.add(Note(chat_id=message.chat.id, name=name, text=text))
-        elif command.command == "filter":
-            kw, _, text = args.partition(" ")
-            if not kw or not text:
-                await message.reply("Usage: /filter keyword reply text"); return
-            old = await s.scalar(select(GroupFilter).where(
-                GroupFilter.chat_id == message.chat.id, GroupFilter.keyword == kw.lower()))
-            if old:
-                old.reply = text
-            else:
-                s.add(GroupFilter(chat_id=message.chat.id, keyword=kw.lower(), reply=text))
-        else:
-            if not args:
-                await message.reply("Usage: /blacklist word"); return
-            s.add(Blacklist(chat_id=message.chat.id, word=args.lower()))
-        await s.commit()
-    await message.reply("✅ Saved.")
-
-
-@group_router.message(Command("afk"), GROUP)
-async def group_afk(message: Message, command: CommandObject):
-    async with SessionLocal() as s:
-        row = await s.get(Afk, message.from_user.id)
-        if row:
-            row.reason = command.args or ""
-        else:
-            s.add(Afk(telegram_id=message.from_user.id, reason=command.args or ""))
-        await s.commit()
-    await message.reply("💤 Marked AFK.")
-
-
-@group_router.message(Command("report"), GROUP)
-async def group_report(message: Message, bot: Bot):
-    target = message.reply_to_message.from_user.id if message.reply_to_message else "—"
-    await message.reply("🚨 Reported to admins.")
-    await log_event(bot, f"🚨 Report in {message.chat.id} about {target} by {message.from_user.id}")
-
-
-@group_router.message(GROUP, F.new_chat_members)
-async def group_welcome(message: Message, bot: Bot):
-    async with SessionLocal() as s:
-        cfg = await group_cfg(s, message.chat.id, message.chat.title or "")
-        for m in message.new_chat_members:
-            missing = await missing_channels(bot, s, m.id, scope="group")
-            if missing:
-                rows = [[InlineKeyboardButton(text=f"📢 {c.title or 'Join'}",
-                                               url=c.invite_link, style="primary")]
-                        for c in missing if c.invite_link]
-                await message.answer(f"👋 {html.escape(m.full_name)}, please join the required channel(s) first.",
-                                     reply_markup=ikb(rows) if rows else None)
-            text = (cfg.welcome or "").replace("{name}", html.escape(m.full_name))
-            if text:
-                await message.answer(text, parse_mode="HTML")
-
-
-@group_router.message(GROUP, F.left_chat_member)
-async def group_goodbye(message: Message):
-    async with SessionLocal() as s:
-        cfg = await group_cfg(s, message.chat.id, message.chat.title or "")
-    if cfg.goodbye:
-        await message.answer(cfg.goodbye.replace(
-            "{name}", html.escape(message.left_chat_member.full_name)), parse_mode="HTML")
-
-
-@group_router.message(GROUP)
-async def group_watch(message: Message, bot: Bot):
-    """Filters, notes (#name), blacklist, antilink, antiflood, locks, AFK return."""
-    if message.from_user and message.from_user.is_bot:
-        return
-    text = message.text or message.caption or ""
-    async with SessionLocal() as s:
-        cfg = await group_cfg(s, message.chat.id, message.chat.title or "")
-        if message.from_user:
-            afk = await s.get(Afk, message.from_user.id)
-            if afk:
-                await s.delete(afk); await s.commit()
-                await message.reply("👋 Welcome back, AFK removed.")
-        if text.startswith("#") and len(text) > 1:
-            note = await s.scalar(select(Note).where(
-                Note.chat_id == message.chat.id, Note.name == text[1:].split()[0]))
-            if note:
-                await message.reply(note.text); return
-        rights = await chat_admin_rights(bot, message.chat.id, message.from_user.id) \
-            if message.from_user else None
-        if rights:
-            return  # admins bypass filters/locks
-        locks = cfg.locks or {}
-        locked = locks.get("all") or (locks.get("photo") and message.photo) or \
-            (locks.get("video") and message.video) or (locks.get("sticker") and message.sticker) or \
-            (locks.get("link") and re.search(r"https?://|t\.me/", text))
-        bad = False
-        if cfg.antilink and re.search(r"https?://|t\.me/|www\.", text):
-            bad = True
-        if not bad and text:
-            words = (await s.scalars(select(Blacklist.word).where(
-                Blacklist.chat_id == message.chat.id))).all()
-            bad = any(w in text.lower() for w in words)
-        if cfg.antiflood and message.from_user:
-            dq = _flood[(message.chat.id, message.from_user.id)]
-            dq.append(time.time())
-            while dq and dq[0] < time.time() - 10:
-                dq.popleft()
-            if len(dq) > 6:
-                bad = True
-        if locked or bad:
+    # Deep-link claim
+    parts = (message.text or "").split(maxsplit=1)
+    payload = parts[1].strip() if len(parts) > 1 else ""
+    if payload.startswith("claim_"):
+        code = payload[len("claim_") :].strip().upper()
+        if code:
             try:
-                await message.delete()
+                await message.answer(
+                    f"{pe('wave')} Welcome!",
+                    reply_markup=main_menu_kb(cfg),
+                )
             except Exception:
                 pass
+            await _send_claim_preview(message, bot, code)
             return
-        if text:
-            f = await s.scalar(select(GroupFilter).where(
-                GroupFilter.chat_id == message.chat.id,
-                GroupFilter.keyword == text.strip().lower()))
-            if f:
-                await message.reply(f.reply)
 
-
-# ---------- dispatcher ----------
-def build_dispatcher() -> Dispatcher:
-    dp = Dispatcher(storage=MemoryStorage())
-    dp.include_routers(admin_router, user_router, group_router)
-
-    @dp.errors()
-    async def on_error(event):
-        log.exception("update error: %s", event.exception)
-        return True  # one bad update must not crash the bot
-    return dp
-
-
-async def background_jobs(bot: Bot):
-    while True:
+    # Force new reply keyboard (Telegram caches old labels otherwise)
+    try:
+        await message.answer("\u200b", reply_markup=ReplyKeyboardRemove())
+    except Exception:
+        pass
+    try:
+        await message.answer(
+            text,
+            reply_markup=main_menu_kb(cfg),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception as e:
+        logger.warning("Welcome HTML failed: %s", e)
         try:
-            async with SessionLocal() as s:
-                await svc.expire_qrs(s)
-                due = await svc.due_scheduled(s)
-            for qr in due:
-                await notify_qr(bot, qr.id)
+            await message.answer(
+                home_text(name),
+                reply_markup=main_menu_kb(cfg),
+                parse_mode=ParseMode.HTML,
+            )
         except Exception:
-            log.exception("background job failed")
-        await asyncio.sleep(30)
+            await message.answer(f"Welcome, {name}!", reply_markup=main_menu_kb(cfg))
+
+    try:
+        await message.answer(
+            "<b>Quick menu</b> — tap a button:",
+            reply_markup=nav_kb(cfg),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Menu handlers (text + callback)
+# ---------------------------------------------------------------------------
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text)
+async def menu_label_dispatcher(message: Message, state: FSMContext, bot: Bot):
+    """Match customized reply-keyboard labels (private only)."""
+    if await state.get_state():
+        raise SkipHandler()
+    text = (message.text or "").strip()
+    if not text or text.startswith("/"):
+        raise SkipHandler()
+    from app.services import button_config as btn_cfg
+    try:
+        cfg = await load_btn_cfg()
+    except Exception:
+        cfg = btn_cfg.DEFAULT_BUTTONS
+    key = None
+    norm = btn_cfg.strip_button_emoji(text).strip().lower()
+    for k in (
+        "how_to_claim",
+        "balance",
+        "my_claims",
+        "withdraw",
+        "history",
+        "support",
+        "help",
+    ):
+        raw = ((cfg.get(k) or {}).get("text") or (btn_cfg.DEFAULT_BUTTONS.get(k) or {}).get("text") or "")
+        label = btn_cfg.strip_button_emoji(str(raw)).strip()
+        if not label:
+            continue
+        if text == label or norm == label.lower() or norm == label.lower().replace("  ", " "):
+            key = k
+            break
+        if norm.replace(" ", "") == label.lower().replace(" ", ""):
+            key = k
+            break
+    if not key:
+        mapping = {
+            "how to claim": "how_to_claim",
+            "balance": "balance",
+            "wallet": "balance",
+            "my claims": "my_claims",
+            "withdraw": "withdraw",
+            "history": "history",
+            "transaction history": "history",
+            "support": "support",
+            "help": "help",
+        }
+        key = mapping.get(norm)
+    if not key:
+        raise SkipHandler()
+    if key == "how_to_claim":
+        await how_to_claim(message, bot)
+    elif key == "balance":
+        await balance_cmd(message, bot)
+    elif key == "my_claims":
+        await my_claims(message, bot)
+    elif key == "withdraw":
+        await withdraw_start(message, state, bot)
+    elif key == "history":
+        await tx_history(message, bot)
+    elif key == "support":
+        await support_start(message, state, bot)
+    elif key == "help":
+        await help_cmd(message, bot)
+
+
+
+@router.callback_query(F.data == "menu:home")
+async def menu_home_cb(callback: CallbackQuery, bot: Bot):
+    await callback.answer()
+    name = callback.from_user.first_name if callback.from_user else "there"
+    cfg = await load_btn_cfg()
+    try:
+        await callback.message.answer(
+            home_text(name),
+            reply_markup=main_menu_kb(cfg),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback.message.answer(
+            "<b>Quick menu</b> — tap a button:",
+            reply_markup=nav_kb(cfg),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:
+        pass
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"How to Claim", "📖 How to Claim"}))
+@router.callback_query(F.data == "menu:help")
+async def how_to_claim(event: Message | CallbackQuery, bot: Bot):
+    cfg = await load_btn_cfg()
+    async with get_db_context() as _s:
+        text = await msg_tpl.get_template(_s, "msg_how_to_claim")
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+        await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb(cfg))
+    else:
+        await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb(cfg))
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Balance", "Wallet", "💼 Balance"}))
+@router.callback_query(F.data == "menu:balance")
+async def balance_cmd(event: Message | CallbackQuery, bot: Bot):
+    user_obj = event.from_user
+    if user_obj is None:
+        return
+    if isinstance(event, CallbackQuery):
+        try:
+            await event.answer()
+        except Exception:
+            pass
+    c = await load_btn_cfg()
+    try:
+        async with get_db_context() as session:
+            user = await user_service.get_or_create_user(
+                session,
+                telegram_id=user_obj.id,
+                username=user_obj.username,
+                first_name=user_obj.first_name,
+                last_name=user_obj.last_name,
+            )
+            text = await msg_tpl.get_rendered(
+                session,
+                "msg_balance",
+                balance=cents_to_usd(user.balance_cents),
+                pending=cents_to_usd(int(user.pending_cents or 0)),
+                total_earned=cents_to_usd(user.total_earned_cents),
+            )
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    _ik_btn(c, "withdraw", callback_data="menu:withdraw"),
+                    _ik_btn(c, "history", callback_data="menu:history"),
+                ]
+            ]
+        )
+        if isinstance(event, CallbackQuery) and event.message:
+            await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        elif isinstance(event, Message):
+            await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception:
+        logger.exception("balance_cmd failed")
+        try:
+            chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+            await bot.send_message(chat_id, "Could not load balance. Please try again.")
+        except Exception:
+            pass
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"History", "Transaction History", "📜 History"}))
+@router.callback_query(F.data == "menu:history")
+async def tx_history(event: Message | CallbackQuery, bot: Bot):
+    user_obj = event.from_user
+    chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=user_obj.id,
+            username=user_obj.username,
+            first_name=user_obj.first_name,
+            last_name=user_obj.last_name,
+        )
+        txs, total = await get_transactions(session, user.id, offset=0, limit=10)
+    lines = [f"<b>Recent transactions</b> ({len(txs)} of {total})\n"]
+    if not txs:
+        lines.append("No transactions yet. Claim a reward to get started.")
+    for t in txs:
+        sign = "+" if t.amount_cents > 0 else ""
+        lines.append(
+            f"• <b>{t.type.value}</b>: {sign}{cents_to_usd(t.amount_cents)} "
+            f"→ balance {cents_to_usd(t.balance_after_cents)}"
+        )
+    text = "\n".join(lines)
+    if isinstance(event, CallbackQuery):
+        await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb())
+    else:
+        await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb())
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"My Claims", "📋 My Claims"}))
+@router.callback_query(F.data == "menu:claims")
+async def my_claims(event: Message | CallbackQuery, bot: Bot):
+    from sqlalchemy import select
+    from app.models import QRClaim
+
+    user_obj = event.from_user
+    chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=user_obj.id,
+            username=user_obj.username,
+            first_name=user_obj.first_name,
+            last_name=user_obj.last_name,
+        )
+        result = await session.execute(
+            select(QRClaim)
+            .where(QRClaim.user_id == user.id)
+            .order_by(QRClaim.created_at.desc())
+            .limit(15)
+        )
+        claims = result.scalars().all()
+    lines = ["<b>Your claims</b>\n"]
+    if not claims:
+        lines.append("No claims yet. Watch for reward notifications in this chat.")
+    for c in claims:
+        lines.append(
+            f"#{c.id} — {cents_to_usd(c.reward_cents)} — <b>{c.status.value}</b>"
+        )
+    text = "\n".join(lines)
+    if isinstance(event, CallbackQuery):
+        await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb())
+    else:
+        await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb())
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Help", "❓ Help"}))
+async def help_cmd(message: Message, bot: Bot):
+    cfg = await load_btn_cfg()
+    async with get_db_context() as session:
+        text = await msg_tpl.get_template(session, "msg_help")
+    try:
+        await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=nav_kb(cfg))
+    except Exception:
+        await message.answer(text, reply_markup=nav_kb(cfg))
+
+
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Withdraw", "💸 Withdraw"}))
+@router.callback_query(F.data == "menu:withdraw")
+async def withdraw_start(event: Message | CallbackQuery, state: FSMContext, bot: Bot):
+    user_obj = event.from_user
+    chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+    if isinstance(event, CallbackQuery):
+        await event.answer()
+
+    async def _reply(text: str, kb=None) -> None:
+        if isinstance(event, CallbackQuery):
+            await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        else:
+            await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    async with get_db_context() as session:
+        wd_on = await settings_service.get_setting_bool(
+            session, "withdrawals_enabled", True
+        )
+        if not wd_on:
+            await _reply("<b>Withdrawals disabled</b>\nPlease try again later.")
+            return
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=user_obj.id,
+            username=user_obj.username,
+            first_name=user_obj.first_name,
+            last_name=user_obj.last_name,
+        )
+        min_c = await settings_service.get_setting_int(
+            session, "min_withdrawal_cents", 0
+        )
+        max_c = await settings_service.get_setting_int(
+            session, "max_withdrawal_cents", settings.max_withdrawal_cents
+        )
+        bal = int(user.balance_cents or 0)
+        # Block zero / below-minimum balance — do not enter withdraw FSM
+        if bal <= 0:
+            cfg = await load_btn_cfg()
+            await _reply(
+                f"<b>Insufficient balance</b>\n\n"
+                f"Your balance is <b>{cents_to_usd(0)}</b>.\n"
+                f"Claim and get rewards approved before withdrawing.",
+                nav_kb(cfg),
+            )
+            return
+        if bal < min_c:
+            cfg = await load_btn_cfg()
+            await _reply(
+                f"<b>Balance too low</b>\n\n"
+                f"Balance: <b>{cents_to_usd(bal)}</b>\n"
+                f"Minimum withdrawal: <b>{cents_to_usd(min_c)}</b>\n\n"
+                f"Earn more rewards before requesting a payout.",
+                nav_kb(cfg),
+            )
+            return
+        text = await msg_tpl.get_rendered(
+            session,
+            "msg_withdraw_start",
+            balance=cents_to_usd(bal),
+            min_amount=cents_to_usd(min_c),
+            max_amount=cents_to_usd(max_c),
+        )
+        text = (
+            text
+            + "\n\nSend the amount in USD (example: <code>5.00</code>)."
+            + "\nOr tap <b>Cancel</b> below to exit."
+        )
+        await _reply(text, withdraw_cancel_kb())
+        await state.set_state(WithdrawStates.waiting_amount)
+
+
+@router.message(WithdrawStates.waiting_amount)
+async def withdraw_amount(message: Message, state: FSMContext, bot: Bot):
+    raw = (message.text or "").strip().replace("$", "")
+    try:
+        amount = float(raw)
+        if amount <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer(
+            "Invalid amount. Send a number like <code>5.00</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    amount_cents = int(round(amount * 100))
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+            last_name=message.from_user.last_name,
+        )
+        min_c = await settings_service.get_setting_int(
+            session, "min_withdrawal_cents", 0
+        )
+        max_c = await settings_service.get_setting_int(
+            session, "max_withdrawal_cents", settings.max_withdrawal_cents
+        )
+        bal = int(user.balance_cents or 0)
+        if amount_cents > bal:
+            await message.answer(
+                f"<b>Insufficient balance</b>\n\n"
+                f"You asked for <b>{cents_to_usd(amount_cents)}</b> but have "
+                f"<b>{cents_to_usd(bal)}</b>.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=withdraw_cancel_kb(),
+            )
+            return
+        if amount_cents < min_c:
+            await message.answer(
+                f"Minimum withdrawal is <b>{cents_to_usd(min_c)}</b>.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=withdraw_cancel_kb(),
+            )
+            return
+        if amount_cents > max_c:
+            await message.answer(
+                f"Maximum withdrawal is <b>{cents_to_usd(max_c)}</b>.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=withdraw_cancel_kb(),
+            )
+            return
+    await state.update_data(amount_cents=amount_cents)
+    await message.answer(
+        f"<b>Payout method</b>\n\n"
+        f"Amount: <b>{cents_to_usd(amount_cents)}</b>\n\n"
+        f"How would you like to receive payment?\n"
+        f"An admin will pay you manually after review.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=payout_method_kb(),
+    )
+    await state.set_state(WithdrawStates.waiting_payout_details)
+
+
+@router.callback_query(F.data.startswith("payout:"))
+async def payout_method_cb(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    action = callback.data.split(":", 1)[1]
+    await callback.answer()
+    if action == "cancel":
+        await state.clear()
+        await callback.message.answer(
+            "Withdrawal cancelled.",
+            reply_markup=main_menu_kb(await load_btn_cfg()),
+        )
+        return
+    if action not in ("upi", "binance"):
+        return
+    data = await state.get_data()
+    if not data.get("amount_cents"):
+        await state.clear()
+        await callback.message.answer("Session expired. Start again with Withdraw.")
+        return
+    await state.update_data(payout_method=action.upper())
+    prompt = (
+        "Send your <b>UPI ID</b> (example: <code>name@upi</code>)."
+        if action == "upi"
+        else "Send your <b>Binance ID</b> / email / UID used for receiving funds."
+    )
+    await callback.message.answer(
+        prompt + "\n\nOr tap <b>Cancel</b> below to exit.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=withdraw_cancel_kb(),
+    )
+    await state.set_state(WithdrawStates.waiting_payout_details)
+
+
+@router.message(WithdrawStates.waiting_payout_details)
+async def withdraw_payout_details(message: Message, state: FSMContext, bot: Bot):
+    details = (message.text or "").strip()
+    if len(details) < 3:
+        await message.answer(f"{pe('warn')} Please send a valid UPI ID or Binance ID.")
+        return
+    data = await state.get_data()
+    amount_cents = data.get("amount_cents")
+    method = data.get("payout_method", "UPI")
+    if not amount_cents:
+        await state.clear()
+        await message.answer(f"{pe('clock')} Session expired. Use Withdraw from the menu.")
+        return
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+            last_name=message.from_user.last_name,
+        )
+        try:
+            w = await create_withdrawal(
+                session,
+                user.id,
+                amount_cents,
+                payout_method=method,
+                payout_details=details[:255],
+            )
+
+            try:
+                from app.services.activity_log import log_withdraw
+                await log_withdraw(
+                    "WITHDRAW_REQUEST",
+                    telegram_id=message.from_user.id,
+                    username=message.from_user.username,
+                    name=message.from_user.first_name,
+                    amount=cents_to_usd(amount_cents),
+                    method=str(method or ""),
+                    details=str(details or ""),
+                    withdrawal_id=getattr(w, "id", None),
+                    bot=bot,
+                )
+            except Exception:
+                pass
+            await message.answer(
+                f"<b>Withdrawal submitted</b>\n\n"
+                f"Amount: <b>{cents_to_usd(w.amount_cents)}</b>\n"
+                f"Method: <b>{method}</b>\n"
+                f"Details: <code>{details[:80]}</code>\n"
+                f"Status: <b>Pending</b>\n\n"
+                f"An admin will process this manually and mark it paid when complete.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=main_menu_kb(await load_btn_cfg()),
+            )
+            # Notify admin panel via push event store is handled on API poll; optional TG to owner
+            try:
+                if settings.owner_telegram_id:
+                    await bot.send_message(
+                        settings.owner_telegram_id,
+                        f"New withdrawal #{w.id}\n"
+                        f"User: {message.from_user.id}\n"
+                        f"Amount: {cents_to_usd(w.amount_cents)}\n"
+                        f"{method}: {details[:80]}",
+                    )
+            except Exception:
+                pass
+        except ValueError as e:
+            err = str(e)
+            if err.startswith("MINIMUM"):
+                await message.answer(f"{pe('down')} Amount is below the minimum withdrawal.")
+            elif err.startswith("MAXIMUM"):
+                await message.answer(f"{pe('chart')} Amount exceeds the maximum withdrawal.")
+            elif err == "INSUFFICIENT_BALANCE":
+                await message.answer(f"{pe('money')} Insufficient balance.")
+            else:
+                await message.answer(f"{pe('warn')} Could not create withdrawal. Please try again.")
+            await message.answer(f"{pe('home')} Use the menu to continue.", reply_markup=main_menu_kb(await load_btn_cfg()))
+    await state.clear()
+
+
+# ---------------------------------------------------------------------------
+# Support
+# ---------------------------------------------------------------------------
+
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Support", "🆘 Support"}))
+@router.message(Command("support"))
+async def support_start(event: Message | CallbackQuery, state: FSMContext, bot: Bot):
+    """Open support prompt (reply keyboard or callback)."""
+    user_obj = event.from_user
+    if user_obj is None:
+        return
+    if isinstance(event, CallbackQuery):
+        try:
+            await event.answer()
+        except Exception:
+            pass
+    c = await load_btn_cfg()
+    try:
+        await state.set_state(SupportStates.waiting_message)
+        async with get_db_context() as session:
+            text = await msg_tpl.get_template(session, "msg_support_start")
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[[_ik_btn(c, "cancel", callback_data="support:cancel")]]
+        )
+        if isinstance(event, CallbackQuery) and event.message:
+            await event.message.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        elif isinstance(event, Message):
+            await event.answer(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except Exception:
+        logger.exception("support_start failed")
+        try:
+            chat_id = event.message.chat.id if isinstance(event, CallbackQuery) else event.chat.id
+            await bot.send_message(chat_id, "Could not open support. Please try again.")
+        except Exception:
+            pass
+
+
+
+
+@router.callback_query(F.data == "menu:support")
+async def menu_support_cb(callback: CallbackQuery, state: FSMContext, bot: Bot):
+    await support_start(callback, state, bot)
+
+@router.callback_query(F.data == "support:cancel")
+async def support_cancel(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer("Cancelled")
+    async with get_db_context() as _s:
+        _t = await msg_tpl.get_template(_s, "msg_support_cancelled")
+    await callback.message.answer(_t, parse_mode=ParseMode.HTML, reply_markup=main_menu_kb(await load_btn_cfg()))
+
+
+@router.message(SupportStates.waiting_message)
+async def support_message(message: Message, state: FSMContext, bot: Bot):
+    from app.models import SupportTicket, TicketStatus
+
+    text = (message.text or "").strip()
+    if not text or len(text) < 3:
+        await message.answer("Please send a longer message.")
+        return
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+            last_name=message.from_user.last_name,
+        )
+        ticket = SupportTicket(
+            user_id=user.id,
+            subject=text[:80],
+            message=text[:4000],
+            status=TicketStatus.OPEN,
+        )
+        session.add(ticket)
+        await session.commit()
+        tid = ticket.id
+    await state.clear()
+    await message.answer(
+        f"<b>Ticket #{tid} created</b>\n\nWe will reply in this chat.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu_kb(await load_btn_cfg()),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Claim flow
+# ---------------------------------------------------------------------------
+
+async def _send_claim_preview(
+    target, bot: Bot, code: str, *, reserved: bool = False
+) -> None:
+    """Send QR image only to the user who successfully reserved the claim."""
+    from app.services.qr_image_service import claim_payload, generate_qr_png_bytes
+
+    code = code.upper().strip()
+    chat_id = target.chat.id if hasattr(target, "chat") else target.message.chat.id
+    async with get_db_context() as session:
+        qr = await qr_service.get_qr_by_code(session, code)
+        if not qr:
+            await target.answer(f"{pe('cross')} Invalid or unknown QR code.")
+            return
+        st = qr.status.value if hasattr(qr.status, "value") else str(qr.status)
+        # reserved=True: this caller just won the lock — show QR even if PENDING
+        if not reserved:
+            if st in ("CLAIMED", "PENDING", "APPROVED", "REJECTED"):
+                await _send_already_claimed(target, bot, code, session=session, qr=qr)
+                return
+            if st in ("DISABLED", "EXPIRED"):
+                await target.answer(
+                    f"{pe('pause')} <b>QR not available</b>\n"
+                    f"Status: <code>{st}</code>",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=nav_kb(),
+                )
+                return
+        else:
+            # Winner path after reserve
+            if st in ("DISABLED", "EXPIRED"):
+                await target.answer(
+                    f"{pe('pause')} QR not available (<code>{st}</code>).",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=nav_kb(),
+                )
+                return
+            if st == "REJECTED":
+                await target.answer(
+                    f"{pe('cross')} This claim was closed by admin.",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=nav_kb(),
+                )
+                return
+
+        reward = cents_to_usd(qr.reward_cents)
+        app_label = (getattr(qr, "app_name", None) or "QR task").strip()
+        exp_line = "No expiry"
+        if qr.expires_at:
+            exp_line = qr.expires_at.strftime("%H:%M:%S UTC")
+        pay_link = (getattr(qr, "payment_link", None) or "").strip()
+        # link_line only if URL present — admin template uses {link_line}
+        if pay_link:
+            link_line = f"Link: {pay_link}\n"
+        else:
+            link_line = ""
+        # Use ONLY admin-saved template (no hardcoded pe() append — that overwrote custom emoji)
+        caption = await msg_tpl.get_rendered(
+            session,
+            "msg_new_task_caption",
+            id=qr.id,
+            app=app_label,
+            reward=reward,
+            expires=exp_line,
+            code=qr.code,
+            link=pay_link,
+            link_line=link_line,
+        )
+        if qr.image_png:
+            png = qr.image_png
+        else:
+            payload = claim_payload(qr.code, settings.bot_username or None)
+            png = generate_qr_png_bytes(payload)
+        photo = BufferedInputFile(png, filename=f"{qr.code}.png")
+
+        try:
+            if hasattr(target, "answer_photo"):
+                await target.answer_photo(
+                    photo=photo,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=claim_flow_kb(qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()),
+                )
+            else:
+                await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=photo,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=claim_flow_kb(qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()),
+                )
+        except Exception:
+            await target.answer(
+                caption,
+                parse_mode=ParseMode.HTML,
+                reply_markup=claim_flow_kb(qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()),
+            )
+
+
+@router.callback_query(F.data.startswith("claim:"))
+async def claim_callback(callback: CallbackQuery, bot: Bot):
+    if not callback.from_user or not callback.data:
+        await callback.answer()
+        return
+    code = callback.data.split(":", 1)[1].strip().upper()
+    user = callback.from_user
+    try:
+        await callback.answer()
+    except Exception:
+        pass
+    chat_id = callback.message.chat.id if callback.message else user.id
+    _, finish = await sending_status(bot, chat_id)
+    try:
+        async with get_db_context() as session:
+            db_user = await user_service.get_or_create_user(
+                session,
+                telegram_id=user.id,
+                username=user.username,
+                first_name=user.first_name,
+                last_name=user.last_name,
+            )
+            if db_user.status != UserStatus.ACTIVE:
+                await finish()
+                await bot.send_message(chat_id, f"{pe('ban')} Your account is disabled.")
+                return
+
+            maint = await settings_service.get_setting_bool(
+                session, "maintenance_mode", False
+            )
+            if maint:
+                await finish()
+                await bot.send_message(
+                    chat_id, f"{pe('gear')} The bot is under maintenance. Please try later."
+                )
+                return
+            claims_on = await settings_service.get_setting_bool(
+                session, "claims_enabled", True
+            )
+            if not claims_on:
+                await finish()
+                await bot.send_message(chat_id, f"{pe('pause')} Claims are temporarily disabled.")
+                return
+
+            force_enabled = await force_join_service.is_force_join_enabled(session)
+            if force_enabled:
+                channels = await force_join_service.get_active_required_channels(session)
+                if channels:
+                    all_ok, missing = await force_join_service.check_membership(
+                        bot, user.id, channels
+                    )
+                    if not all_ok:
+                        await finish()
+                        fj = await msg_tpl.get_template(session, "msg_force_join")
+                        await bot.send_message(
+                            chat_id,
+                            fj,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=force_join_kb(missing, await load_btn_cfg()),
+                        )
+                        return
+            # Log claim attempt
+            try:
+                from app.services.activity_log import log_claim
+                await log_claim(
+                    "CLAIM_TRY",
+                    telegram_id=user.id,
+                    username=user.username,
+                    code=code,
+                    bot=bot,
+                )
+            except Exception:
+                pass
+
+            # Atomic reserve: first user locks QR; others get already-claimed (no image)
+            try:
+                qr_locked = await qr_service.reserve_qr_atomic(
+                    session, code=code, user_id=db_user.id
+                )
+                await session.commit()
+            except ValueError as e:
+                err = str(e)
+                await finish()
+                if err == "QR_ALREADY_CLAIMED":
+                    try:
+                        from app.services.activity_log import log_claim
+                        await log_claim(
+                            "CLAIM_ALREADY_TAKEN",
+                            telegram_id=user.id,
+                            username=user.username,
+                            code=code,
+                            bot=bot,
+                        )
+                    except Exception:
+                        pass
+                    target = callback.message or callback
+                    await _send_already_claimed(target, bot, code, session=None, qr=None)
+                    return
+                if err == "QR_EXPIRED":
+                    await bot.send_message(
+                        chat_id,
+                    )
+                    return
+                if err == "QR_NOT_FOUND":
+                    await bot.send_message(
+                        chat_id, f"{pe('cross')} Invalid or unknown QR code."
+                    )
+                    return
+                await bot.send_message(
+                    chat_id,
+                    f"{pe('pause')} <b>QR not available</b>\n<code>{err}</code>",
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=nav_kb(),
+                )
+                return
+            try:
+                from app.services.activity_log import log_claim
+                await log_claim(
+                    "CLAIM_RESERVED",
+                    telegram_id=user.id,
+                    username=user.username,
+                    code=code,
+                    reward=f"${(qr_locked.reward_cents or 0)/100:.2f}",
+                    bot=bot,
+                )
+            except Exception:
+                pass
+        await finish()
+        target = callback.message or callback
+        await _send_claim_preview(target, bot, code, reserved=True)
+    except Exception:
+        logger.exception("claim_callback failed code=%s", code)
+        try:
+            await finish()
+        except Exception:
+            pass
+        try:
+            await bot.send_message(
+                chat_id, f"{pe('warn')} Could not load this QR. Please try again or contact Support."
+            )
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data.startswith("submit_claim:"))
+async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
+    if not callback.from_user or not callback.data:
+        try:
+            await callback.answer()
+        except Exception:
+            pass
+        return
+    code = callback.data.split(":", 1)[1].strip().upper()
+    user = callback.from_user
+    try:
+        await callback.answer("Submitting…")
+    except Exception:
+        pass
+    chat_id = callback.message.chat.id if callback.message else user.id
+    _, finish = await sending_status(bot, chat_id)
+    try:
+        async with get_db_context() as session:
+            db_user = await user_service.get_or_create_user(
+                session,
+                telegram_id=user.id,
+                username=user.username,
+                first_name=user.first_name,
+                last_name=user.last_name,
+            )
+            if db_user.status != UserStatus.ACTIVE:
+                await finish()
+                await bot.send_message(chat_id, f"{pe('ban')} Your account is disabled.")
+                return
+
+            force_enabled = await force_join_service.is_force_join_enabled(session)
+            if force_enabled:
+                channels = await force_join_service.get_active_required_channels(session)
+                if channels:
+                    all_ok, missing = await force_join_service.check_membership(
+                        bot, user.id, channels
+                    )
+                    if not all_ok:
+                        await finish()
+                        await bot.send_message(
+                            chat_id,
+                            f"{pe('lock')} Please join all required channels first.",
+                            reply_markup=force_join_kb(missing, await load_btn_cfg()),
+                        )
+                        return
+
+            try:
+                claim, qr = await qr_service.claim_qr_atomic(
+                    session, code=code, user_id=db_user.id
+                )
+                from app.services import claim_service as _claim_svc
+
+                auto = await _claim_svc.try_auto_approve(session, claim.id)
+                if auto:
+                    claim = auto
+
+                app_label = (getattr(qr, "app_name", None) or "").strip()
+                title_line = f"Task #{qr.id}" + (f" · {app_label}" if app_label else "")
+                if claim.status.value == "APPROVED":
+                    text = await msg_tpl.get_rendered(
+                        session,
+                        "msg_claim_approved",
+                        title=title_line,
+                        reward=cents_to_usd(qr.reward_cents),
+                    )
+                else:
+                    text = await msg_tpl.get_rendered(
+                        session,
+                        "msg_claim_submitted",
+                        title=title_line,
+                        reward=cents_to_usd(qr.reward_cents),
+                    )
+                
+                try:
+                    from app.services.activity_log import log_claim
+                    await log_claim(
+                        "CLAIM_SUBMITTED",
+                        telegram_id=user.id,
+                        username=user.username,
+                        code=code,
+                        reward=cents_to_usd(qr.reward_cents) if qr else "",
+                        title=title_line if "title_line" in dir() else code,
+                        bot=bot,
+                    )
+                except Exception:
+                    pass
+                await finish()
+                if callback.message:
+                    try:
+                        await callback.message.edit_caption(
+                            caption=text,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=after_claim_kb(await load_btn_cfg()),
+                        )
+                    except Exception:
+                        await callback.message.answer(
+                            text,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=after_claim_kb(await load_btn_cfg()),
+                        )
+                else:
+                    await bot.send_message(
+                        chat_id,
+                        text,
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=after_claim_kb(await load_btn_cfg()),
+                    )
+                try:
+                    if settings.owner_telegram_id:
+                        await bot.send_message(
+                            settings.owner_telegram_id,
+                            f"New claim #{claim.id}\n"
+                            f"QR: {qr.code}\n"
+                            f"User: {user.id} (@{user.username or '—'})\n"
+                            f"Reward: {cents_to_usd(qr.reward_cents)}\n"
+                            f"Status: {claim.status.value}",
+                        )
+                except Exception:
+                    pass
+            except ValueError as e:
+                await finish()
+                err = str(e)
+                if err == "QR_ALREADY_CLAIMED":
+                    await _send_already_claimed(
+                        callback.message or callback, bot, code
+                    )
+                elif err == "QR_NOT_FOUND":
+                    await bot.send_message(chat_id, f"{pe('cross')} Invalid or unknown QR code.")
+                elif err == "QR_EXPIRED":
+                    async with get_db_context() as _s:
+                        _t = await msg_tpl.get_template(_s, "msg_qr_expired")
+                    await bot.send_message(chat_id, _t, parse_mode=ParseMode.HTML, reply_markup=nav_kb())
+                elif err.startswith("QR_"):
+                    await bot.send_message(
+                        chat_id,
+                        f"This QR is not available ({err.replace('QR_', '')}).",
+                    )
+                else:
+                    logger.exception("Claim error: %s", e)
+                    await bot.send_message(
+                        chat_id, f"{pe('warn')} Something went wrong. Please try again later."
+                    )
+    except Exception:
+        logger.exception("submit_claim failed code=%s", code)
+        try:
+            await finish()
+        except Exception:
+            pass
+        try:
+            await bot.send_message(
+                chat_id, f"{pe('warn')} Could not submit claim. Please try again."
+            )
+        except Exception:
+            pass
+
+
+@router.callback_query(F.data == "cancel_claim")
+async def cancel_claim_callback(callback: CallbackQuery):
+    await callback.answer("Cancelled")
+    try:
+        await callback.message.edit_caption(
+            caption="Claim cancelled.",
+            reply_markup=nav_kb(),
+        )
+    except Exception:
+        cfg = await load_btn_cfg()
+        await callback.message.answer(
+            "<b>Claim cancelled</b>\nYou can claim another QR when available.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=main_menu_kb(cfg),
+        )
+        await callback.message.answer(
+            "<b>Quick menu</b>:",
+            reply_markup=nav_kb(cfg),
+            parse_mode=ParseMode.HTML,
+        )
+
+
+@router.callback_query(F.data == "check_membership")
+async def check_membership_cb(callback: CallbackQuery, bot: Bot):
+    await callback.answer()
+    async with get_db_context() as session:
+        channels = await force_join_service.get_active_required_channels(session)
+        all_ok, missing = await force_join_service.check_membership(
+            bot, callback.from_user.id, channels
+        )
+        name = callback.from_user.first_name or "there"
+        if all_ok:
+            body = await msg_tpl.get_template(session, "msg_welcome_body")
+            verified = await msg_tpl.get_rendered(
+                session, "msg_force_join_ok", name=name, welcome_body=body
+            )
+        else:
+            verified = None
+    if all_ok:
+        cfg = await load_btn_cfg()
+        try:
+            await callback.message.edit_text(verified, parse_mode=ParseMode.HTML)
+        except Exception:
+            try:
+                await callback.message.answer(verified, parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+        try:
+            await callback.message.answer(
+                f"{pe('spark')} <b>Menu is ready</b> — choose an option:",
+                reply_markup=main_menu_kb(cfg),
+                parse_mode=ParseMode.HTML,
+            )
+            await callback.message.answer(
+                f"{pe('home')} <b>Quick actions</b>",
+                reply_markup=nav_kb(cfg),
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            logger.exception("post-verify menu failed")
+        return
+    await callback.message.answer(
+        "<b>Still missing channels</b>\n\n"
+        "Join all required channels, then tap check again.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=force_join_kb(missing, await load_btn_cfg()),
+    )
+
+
+
+def get_bot() -> Optional[Bot]:
+    return _bot
+
+
+@router.message(Command("web"))
+async def cmd_web_admin(message: Message):
+    """Open web admin panel (owner / linked admins)."""
+    from app.tg_admin import is_tg_admin
+
+    if not message.from_user:
+        return
+    if not await is_tg_admin(message.from_user.id):
+        await message.answer(f"{pe('lock')} Admin only.")
+        return
+    base = (getattr(settings, "public_base_url", None) or "").rstrip("/")
+    if not base:
+        await message.answer(
+            "<b>Admin panel URL not set</b>\n\n"
+            "Railway Variables add:\n"
+            "<code>PUBLIC_BASE_URL=https://your-app.up.railway.app</code>\n\n"
+            "Redeploy, then /web again.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    path = getattr(settings, "admin_panel_path", None) or "/admin"
+    if not path.startswith("/"):
+        path = "/" + path
+    admin_url = base + path
+    login_url = base + "/"
+    mini = []
+    try:
+        from aiogram.types import WebAppInfo
+
+        mini = [
+            [
+                _ik_btn(_cfg(None), "open_mini_app", web_app=WebAppInfo(url=login_url))
+            ]
+        ]
+    except Exception:
+        pass
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _ik_btn(_cfg(None), "open_admin_panel", url=admin_url)
+            ],
+            *mini,
+            [
+                _ik_btn(_cfg(None), "login_page", url=login_url)
+            ],
+        ]
+    )
+    await message.answer(
+        "<b>Web Admin Panel</b>\n\n"
+        "Tap a button to open the dashboard.\n"
+        f"<code>{login_url}</code>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+@router.message(Command("mychannels"))
+@router.message(Command("botchannels"))
+async def cmd_bot_channels(message: Message):
+    """List configured force-join channels and known groups."""
+    from sqlalchemy import select
+
+    from app.models import ForceJoinChannel, GroupChatSettings
+    from app.tg_admin import is_tg_admin
+
+    if not message.from_user or not await is_tg_admin(message.from_user.id):
+        await message.answer(f"{pe('lock')} Admin only.")
+        return
+    async with get_db_context() as session:
+        fj = (await session.execute(select(ForceJoinChannel))).scalars().all()
+        groups = (
+            await session.execute(select(GroupChatSettings).limit(50))
+        ).scalars().all()
+    lines = [
+        "<b>Bot channels / groups</b>",
+        "",
+        "<b>Force-join channels</b>",
+    ]
+    if not fj:
+        lines.append("• None (add in Web Admin → Channels)")
+    else:
+        for ch in fj:
+            title = getattr(ch, "title", None) or getattr(ch, "username", None) or "?"
+            cid = getattr(ch, "chat_id", "")
+            active = "ON" if getattr(ch, "is_active", True) else "OFF"
+            lines.append(f"• {title} (<code>{cid}</code>) · {active}")
+    lines.append("")
+    lines.append("<b>Groups (group tools used)</b>")
+    if not groups:
+        lines.append("• None yet")
+    else:
+        for gr in groups:
+            lines.append(f"• <code>{gr.chat_id}</code>")
+    lines.append("")
+    lines.append(
+        "<i>Telegram cannot list every chat the bot joined. "
+        "Use Web Admin → Channels for force-join.</i>"
+    )
+    await message.answer("\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+
+
+@router.message(Command("scanner"))
+async def cmd_scanner(message: Message):
+    """Issue Scanner ID + link to web scanner."""
+    from app.services import scanner_service
+
+    if not message.from_user:
+        return
+    async with get_db_context() as session:
+        user = await user_service.get_or_create_user(
+            session,
+            telegram_id=message.from_user.id,
+            username=message.from_user.username,
+            first_name=message.from_user.first_name,
+            last_name=message.from_user.last_name,
+        )
+        sid = await scanner_service.ensure_scanner_id(session, user)
+        attempts = int(user.scan_attempts or 0)
+        successes = int(user.scan_successes or 0)
+        rate = scanner_service.success_rate(attempts, successes)
+        await session.commit()
+    base = (getattr(settings, "public_base_url", None) or "").rstrip("/")
+    url = f"{base}/scanner?sid={sid}" if base else f"(set PUBLIC_BASE_URL)/scanner?sid={sid}"
+    kb = None
+    if base:
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    _ik_btn(_cfg(None), "open_scanner", url=url)
+                ]
+            ]
+        )
+    await message.answer(
+        f"<b>Web QR Scanner</b>\n\n"
+        f"Scanner ID: <code>{sid}</code>\n"
+        f"Attempts: <b>{attempts}</b>\n"
+        f"Success: <b>{successes}</b>\n"
+        f"Success rate: <b>{rate}%</b>\n\n"
+        f"Open: {url}\n\n"
+        f"Scan task QR codes on the website. Stats update live.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb,
+    )
+
+
+async def start_bot() -> None:
+    """Start Telegram long-polling (single instance) with auto-restart on crash."""
+    global _bot, _dp, _polling_task
+    if _polling_task is not None and not _polling_task.done():
+        logger.warning("Bot polling already running")
+        return
+
+    token = (settings.bot_token or "").strip()
+    if not token or ":" not in token:
+        logger.error("BOT_TOKEN missing or invalid — bot will not start")
+        return
+
+    _bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    _dp = Dispatcher(storage=MemoryStorage())
+
+    try:
+        from app.tg_admin import router as tg_admin_router
+        _dp.include_router(tg_admin_router)
+        logger.info("Telegram admin panel router loaded (%s msg handlers)", len(list(tg_admin_router.message.handlers)))
+    except Exception:
+        logger.exception("CRITICAL: Telegram admin panel router FAILED to load — /admin will not work")
+
+    _dp.include_router(group_guard)
+    try:
+        from app.group_mod import router as group_router
+        _dp.include_router(group_router)
+        logger.info("Group moderation router loaded")
+    except Exception:
+        logger.exception("Failed to load group moderation router")
+
+    _dp.include_router(router)
+    set_bot(_bot)
+
+    # Auth check with retries (Railway cold start / network blips)
+    me = None
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            me = await _bot.get_me()
+            break
+        except Exception as exc:
+            last_err = exc
+            logger.warning("get_me attempt %s failed: %s", attempt, exc)
+            await asyncio.sleep(1.5 * attempt)
+    if me is None:
+        logger.error("BOT AUTH FAILED after retries: %s", last_err)
+        try:
+            await _bot.session.close()
+        except Exception:
+            pass
+        _bot = None
+        return
+
+    logger.info("BOT AUTH OK: @%s (id=%s)", me.username, me.id)
+
+    try:
+        await _bot.delete_webhook(drop_pending_updates=True)
+        logger.info("Webhook cleared — starting long polling")
+    except Exception as exc:
+        logger.warning("Webhook clear failed (continuing): %s", exc)
+
+    async def _run():
+        backoff = 2
+        while True:
+            try:
+                logger.info("Polling loop start")
+                await _dp.start_polling(
+                    _bot,
+                    handle_signals=False,
+                    allowed_updates=[
+                        "message",
+                        "callback_query",
+                        "chat_member",
+                        "my_chat_member",
+                    ],
+                    close_bot_session=False,
+                )
+                logger.warning("start_polling returned — restarting in %ss", backoff)
+            except asyncio.CancelledError:
+                logger.info("Polling cancelled")
+                raise
+            except Exception:
+                logger.exception("Polling crashed — restart in %ss", backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+
+    _polling_task = asyncio.create_task(_run(), name="telegram-polling")
+
+
+async def stop_bot() -> None:
+    global _bot, _dp, _polling_task
+    if _polling_task:
+        _polling_task.cancel()
+        try:
+            await _polling_task
+        except asyncio.CancelledError:
+            pass
+        _polling_task = None
+    if _dp:
+        await _dp.storage.close()
+        _dp = None
+    if _bot:
+        await _bot.session.close()
+        _bot = None
+    logger.info("Bot stopped")
