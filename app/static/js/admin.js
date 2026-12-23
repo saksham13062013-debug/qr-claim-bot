@@ -1352,6 +1352,9 @@ async function renderSettings() {
           <label class="form-check"><input type="checkbox" id="sMaint" ${s.maintenance_mode?"checked":""} /> Maintenance Mode</label>
         </div>
         <div class="form-group">
+          <label class="form-check"><input type="checkbox" id="sTextAnim" ${s.text_animation_enabled!==false?"checked":""} /> Text animations (claim / withdraw / submit)</label>
+        </div>
+        <div class="form-group">
           <label class="form-check"><input type="checkbox" id="sWdEnabled" ${s.withdrawals_enabled!==false?"checked":""} /> Withdrawals Enabled</label>
         </div>
         <div class="form-group">
@@ -1394,6 +1397,7 @@ async function renderSettings() {
           claim_approval_required: document.getElementById("sApproval").checked,
           withdrawals_enabled: document.getElementById('sWdEnabled')?.checked,
         maintenance_mode: document.getElementById("sMaint").checked,
+      text_animation_enabled: document.getElementById("sTextAnim") ? document.getElementById("sTextAnim").checked : true,
           auto_approve_enabled: document.getElementById("sAutoApprove").checked,
           auto_approve_max_usd: parseFloat(document.getElementById("sAutoMax").value),
           claims_enabled: document.getElementById("sClaims").checked,

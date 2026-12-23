@@ -130,6 +130,10 @@ async def get_all_settings(session: AsyncSession) -> dict[str, Any]:
         "bot_welcome_message": db_map.get(
             "bot_welcome_message", settings.bot_welcome_message
         ),
+        "text_animation_enabled": (
+            db_map.get("text_animation_enabled", "true").lower()
+            in ("1", "true", "yes", "on")
+        ),
     }
 
 
@@ -155,6 +159,7 @@ async def seed_default_settings(session: AsyncSession) -> None:
         "qr_quick_payment_link": "",
         "qr_quick_caption": "",
         "qr_quick_campaign": "",
+        "text_animation_enabled": "true",
     }
     for key, value in defaults.items():
         existing = await get_setting(session, key)

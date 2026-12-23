@@ -166,6 +166,7 @@ class SettingsUpdateRequest(BaseModel):
     auto_approve_max_usd: Optional[float] = None
     claims_enabled: Optional[bool] = None
     withdrawals_enabled: Optional[bool] = None
+    text_animation_enabled: Optional[bool] = None
     dm_notify_on_post: Optional[bool] = None
 
 
@@ -1392,6 +1393,7 @@ async def update_settings(
         "auto_approve_max_usd": ("auto_approve_max_usd", str),
         "claims_enabled": ("claims_enabled", lambda v: str(v).lower()),
         "withdrawals_enabled": ("withdrawals_enabled", lambda v: str(v).lower()),
+        "text_animation_enabled": ("text_animation_enabled", lambda v: str(v).lower()),
         "dm_notify_on_post": ("dm_notify_on_post", lambda v: str(v).lower()),
     }
     for field, (key, conv) in mapping.items():
@@ -1985,18 +1987,26 @@ async def list_bot_buttons(
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import button_config as btn_cfg
-    buttons = await btn_cfg.get_all_buttons(session)
+    try:
+        buttons = await btn_cfg.get_all_buttons(session)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("get_all_buttons failed")
+        buttons = {
+            k: {"text": v.get("text", k), "style": v.get("style", "primary"), "icon": v.get("icon")}
+            for k, v in btn_cfg.DEFAULT_BUTTONS.items()
+        }
     items = []
-    for key, meta in buttons.items():
+    for key, meta in (buttons or {}).items():
         items.append({
             "key": key,
-            "label": btn_cfg.BUTTON_LABELS_HUMAN.get(key, key),
+            "label": getattr(btn_cfg, "BUTTON_LABELS_HUMAN", {}).get(key, key),
             "category": getattr(btn_cfg, "BUTTON_CATEGORIES", {}).get(key, "Other"),
-            "text": meta.get("text") or key,
-            "style": meta.get("style") or "primary",
-            "icon": meta.get("icon") or None,
+            "text": (meta or {}).get("text") or key,
+            "style": (meta or {}).get("style") or "primary",
+            "icon": (meta or {}).get("icon") or None,
         })
-    return {"items": items}
+    return {"items": items, "ok": True}
 
 
 class BotButtonUpdate(BaseModel):

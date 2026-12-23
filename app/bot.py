@@ -57,8 +57,41 @@ _polling_task: Optional[asyncio.Task] = None
 def cents_to_usd(cents: int) -> str:
     return f"${cents / 100:.2f}"
 
+
+async def text_animation_enabled(session=None) -> bool:
+    """Global toggle for Processing… text animations on claim/withdraw/submit."""
+    try:
+        if session is not None:
+            from app.services.settings_service import get_setting
+            v = await get_setting(session, "text_animation_enabled")
+            if v is not None:
+                return str(v).lower() in ("1", "true", "yes", "on")
+        from app.db import get_db_context
+        from app.services.settings_service import get_setting
+        async with get_db_context() as s:
+            v = await get_setting(s, "text_animation_enabled")
+            if v is None:
+                return True
+            return str(v).lower() in ("1", "true", "yes", "on")
+    except Exception:
+        return True
+
+
 async def sending_status(bot: Bot, chat_id: int):
-    """Smooth Processing animation; finish() deletes the status message."""
+    """Smooth Processing animation; finish() deletes the status message.
+    Honours text_animation_enabled setting (claim / withdraw / submit flows).
+    """
+    class _Noop:
+        async def finish(self):
+            return
+
+    try:
+        enabled = await text_animation_enabled()
+    except Exception:
+        enabled = True
+    if not enabled:
+        return _Noop()
+
     stop = asyncio.Event()
     status = None
     task = None
@@ -74,45 +107,46 @@ async def sending_status(bot: Bot, chat_id: int):
         await bot.send_chat_action(chat_id, "typing")
     except Exception:
         pass
-    try:
-        status = await bot.send_message(chat_id, frames[0], parse_mode=ParseMode.HTML)
-    except Exception:
-        status = None
 
-    if status is not None:
-        async def _animate() -> None:
-            idx = 0
+    async def _run():
+        nonlocal status
+        idx = 0
+        try:
+            status = await bot.send_message(chat_id, frames[0], parse_mode=ParseMode.HTML)
             while not stop.is_set():
+                await asyncio.sleep(0.45)
+                if stop.is_set():
+                    break
                 idx = (idx + 1) % len(frames)
                 try:
-                    await status.edit_text(frames[idx], parse_mode=ParseMode.HTML)
+                    await bot.edit_message_text(
+                        frames[idx],
+                        chat_id=chat_id,
+                        message_id=status.message_id,
+                        parse_mode=ParseMode.HTML,
+                    )
                 except Exception:
                     pass
+        except Exception:
+            pass
+
+    task = asyncio.create_task(_run())
+
+    class _Handle:
+        async def finish(self):
+            stop.set()
+            if task:
                 try:
-                    await bot.send_chat_action(chat_id, "typing")
+                    await asyncio.wait_for(task, timeout=1.5)
+                except Exception:
+                    task.cancel()
+            if status:
+                try:
+                    await bot.delete_message(chat_id, status.message_id)
                 except Exception:
                     pass
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=0.55)
-                except asyncio.TimeoutError:
-                    pass
 
-        task = asyncio.create_task(_animate())
-
-    async def finish() -> None:
-        stop.set()
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=1.5)
-            except Exception:
-                task.cancel()
-        if status is not None:
-            try:
-                await status.delete()
-            except Exception:
-                pass
-
-    return status, finish
+    return _Handle()
 
 
 async def answer_with_menu(target, text: str, *, parse_mode=ParseMode.HTML, extra_kb=None):

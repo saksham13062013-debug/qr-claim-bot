@@ -174,6 +174,24 @@ BUTTON_LABELS_HUMAN: dict[str, str] = {
 
 
 
+async def _raw_store(session: AsyncSession) -> dict[str, Any]:
+    """Load button config JSON from settings; never raise to callers."""
+    try:
+        raw = await get_setting(session, SETTING_KEY)
+        if not raw:
+            return {}
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, Any] = {}
+        for k, v in data.items():
+            if isinstance(v, dict):
+                out[str(k)] = v
+        return out
+    except Exception:
+        return {}
+
+
 async def get_all_buttons(session: AsyncSession) -> dict[str, dict[str, Any]]:
     data = await _raw_store(session)
     out: dict[str, dict[str, Any]] = {}
