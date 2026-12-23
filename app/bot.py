@@ -175,25 +175,23 @@ def _kb_btn(cfg: dict, key: str) -> KeyboardButton:
     text = str(meta.get("text") or key)[:64]
     style = meta.get("style") or "primary"
     icon = meta.get("icon")
-    kwargs: dict = {"text": text}
-    if icon:
-        try:
-            return KeyboardButton(
-                text=text, style=style, icon_custom_emoji_id=str(icon)
-            )
-        except TypeError:
-            try:
-                return KeyboardButton(text=text, icon_custom_emoji_id=str(icon))
-            except TypeError:
-                pass
-    try:
-        return KeyboardButton(text=text, style=style)
-    except TypeError:
-        return KeyboardButton(text=text)
+    icon_s = str(icon).strip() if icon else ""
 
+    attempts = []
+    if icon_s:
+        attempts.append({"text": text, "style": style, "icon_custom_emoji_id": icon_s})
+        attempts.append({"text": text, "icon_custom_emoji_id": icon_s})
+    attempts.append({"text": text, "style": style})
+    attempts.append({"text": text})
+    for kw in attempts:
+        try:
+            return KeyboardButton(**kw)
+        except (TypeError, ValueError):
+            continue
+    return KeyboardButton(text=text)
 
 def _ik_btn(cfg: dict, key: str, **extra) -> InlineKeyboardButton:
-    """Inline button from config; extra = callback_data / url / web_app."""
+    """Inline button from config; supports style + premium emoji id with fallbacks."""
     from app.services import button_config as btn_cfg
 
     meta = (cfg or {}).get(key) or btn_cfg.DEFAULT_BUTTONS.get(key) or {
@@ -202,25 +200,28 @@ def _ik_btn(cfg: dict, key: str, **extra) -> InlineKeyboardButton:
         "icon": None,
     }
     text = str(meta.get("text") or key)[:64]
-    style = meta.get("style") or "primary"
+    style = (meta.get("style") or "primary")
     icon = meta.get("icon")
-    kwargs = {"text": text, **extra}
-    if icon:
+    icon_s = str(icon).strip() if icon else ""
+
+    # Try full (style + premium emoji), then subsets, then plain
+    attempts = []
+    if icon_s and style:
+        attempts.append({"text": text, "style": style, "icon_custom_emoji_id": icon_s, **extra})
+    if icon_s:
+        attempts.append({"text": text, "icon_custom_emoji_id": icon_s, **extra})
+    if style:
+        attempts.append({"text": text, "style": style, **extra})
+    attempts.append({"text": text, **extra})
+
+    last_err = None
+    for kw in attempts:
         try:
-            return InlineKeyboardButton(
-                style=style, icon_custom_emoji_id=str(icon), **kwargs
-            )
-        except TypeError:
-            try:
-                return InlineKeyboardButton(
-                    icon_custom_emoji_id=str(icon), **kwargs
-                )
-            except TypeError:
-                pass
-    try:
-        return InlineKeyboardButton(style=style, **kwargs)
-    except TypeError:
-        return InlineKeyboardButton(**{k: v for k, v in kwargs.items() if k != "style"})
+            return InlineKeyboardButton(**kw)
+        except (TypeError, ValueError) as e:
+            last_err = e
+            continue
+    return InlineKeyboardButton(text=text, **{k: v for k, v in extra.items() if k in ("callback_data", "url", "web_app")})
 
 
 def main_menu_kb(cfg: dict | None = None) -> ReplyKeyboardMarkup:

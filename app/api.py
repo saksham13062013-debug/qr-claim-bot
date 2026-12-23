@@ -2360,6 +2360,85 @@ async def reply_ticket(
     return {"ok": True, "status": t.status.value}
 
 
+
+
+@router.get("/admin/export/users")
+async def export_users(
+    admin: Admin = Depends(require_perm("users.view")),
+    session: AsyncSession = Depends(get_db),
+):
+    import csv
+    import io
+    from app.models import User
+    rows = (await session.execute(select(User).order_by(User.id.asc()).limit(50000))).scalars().all()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([
+        "id", "telegram_id", "username", "first_name", "last_name",
+        "status", "balance_cents", "created_at",
+    ])
+    for u in rows:
+        w.writerow([
+            u.id,
+            u.telegram_id,
+            u.username or "",
+            u.first_name or "",
+            u.last_name or "",
+            getattr(u.status, "value", u.status),
+            getattr(u, "balance_cents", 0),
+            u.created_at.isoformat() if getattr(u, "created_at", None) else "",
+        ])
+    from fastapi.responses import StreamingResponse
+    data = buf.getvalue()
+    return StreamingResponse(
+        iter([data]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="users.csv"'},
+    )
+
+
+@router.get("/admin/export/activity")
+async def export_activity(
+    admin: Admin = Depends(require_perm("settings.view")),
+    session: AsyncSession = Depends(get_db),
+):
+    import csv
+    import io
+    from fastapi.responses import StreamingResponse
+    from app.models import AuditLog
+
+    rows = (
+        await session.execute(select(AuditLog).order_by(AuditLog.id.desc()).limit(20000))
+    ).scalars().all()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "action", "actor_admin_id", "actor_user_id", "entity_type", "entity_id", "detail", "created_at"])
+    for r in rows:
+        action = getattr(r, "action", None)
+        action_s = getattr(action, "value", action) if action is not None else ""
+        detail = getattr(r, "details", None)
+        if detail is None:
+            detail = getattr(r, "payload", None)
+        if detail is None:
+            detail = getattr(r, "meta", None)
+        w.writerow([
+            r.id,
+            action_s,
+            getattr(r, "actor_admin_id", "") or "",
+            getattr(r, "actor_user_id", "") or "",
+            getattr(r, "entity_type", "") or "",
+            getattr(r, "entity_id", "") or "",
+            str(detail or "")[:500],
+            r.created_at.isoformat() if getattr(r, "created_at", None) else "",
+        ])
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="activity.csv"'},
+    )
+
+
+
 @router.get("/admin/export/claims")
 async def export_claims(
     status: Optional[str] = None,

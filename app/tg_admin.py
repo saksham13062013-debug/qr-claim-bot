@@ -38,6 +38,18 @@ logger = logging.getLogger(__name__)
 router = Router(name="tg_admin")
 
 
+def _tga_btn(text: str, data: str, style: str | None = None) -> InlineKeyboardButton:
+    """Inline button with optional colour; falls back if API rejects style."""
+    if style:
+        try:
+            return InlineKeyboardButton(text=text, callback_data=data, style=style)
+        except TypeError:
+            pass
+    return InlineKeyboardButton(text=text, callback_data=data)
+
+
+
+
 def _settings():
     return get_settings()
 
@@ -113,40 +125,38 @@ def admin_home_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Dashboard", callback_data="tga:dash", style="primary"),
-                InlineKeyboardButton(text="Claims", callback_data="tga:claims", style="danger"),
+                _tga_btn("Dashboard", "tga:dash", "primary"),
+                _tga_btn("Claims", "tga:claims", "danger"),
             ],
             [
-                InlineKeyboardButton(text="Withdrawals", callback_data="tga:wd", style="success"),
-                InlineKeyboardButton(text="QR codes", callback_data="tga:qrs", style="primary"),
+                _tga_btn("Withdrawals", "tga:wd", "success"),
+                _tga_btn("QR codes", "tga:qrs", "primary"),
             ],
             [
-                InlineKeyboardButton(text="Users", callback_data="tga:users", style="primary"),
-                InlineKeyboardButton(text="Tickets", callback_data="tga:tickets", style="primary"),
+                _tga_btn("Users", "tga:users", "primary"),
+                _tga_btn("Tickets", "tga:tickets", "primary"),
             ],
             [
-                InlineKeyboardButton(text="Broadcast", callback_data="tga:bc", style="success"),
-                InlineKeyboardButton(text="Upload QR", callback_data="tga:upqr", style="success"),
+                _tga_btn("Broadcast", "tga:bc", "success"),
+                _tga_btn("Upload QR", "tga:upqr", "success"),
             ],
             [
-                InlineKeyboardButton(text="Create QR", callback_data="tga:cqr", style="success"),
-                InlineKeyboardButton(text="Channels", callback_data="tga:channels", style="primary"),
+                _tga_btn("Create QR", "tga:cqr", "success"),
+                _tga_btn("Channels", "tga:channels", "primary"),
             ],
             [
-                InlineKeyboardButton(text="Settings", callback_data="tga:settings", style="primary"),
-                InlineKeyboardButton(text="Del broadcast", callback_data="tga:delbc", style="danger"),
+                _tga_btn("Settings", "tga:settings", "primary"),
+                _tga_btn("Del broadcast", "tga:delbc", "danger"),
             ],
             [
-                InlineKeyboardButton(text="Button labels", callback_data="tga:btns", style="success"),
-                InlineKeyboardButton(text="Bot messages", callback_data="tga:msgs", style="success"),
+                _tga_btn("Button labels", "tga:btns", "primary"),
+                _tga_btn("QR post /qrpost", "tga:qrpost", "success"),
             ],
             [
-                InlineKeyboardButton(text="Custom emoji", callback_data="tga:emoji", style="primary"),
-                InlineKeyboardButton(text="Close", callback_data="tga:close", style="danger"),
+                _tga_btn("Close", "tga:close", "danger"),
             ],
         ]
     )
-
 
 def back_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(

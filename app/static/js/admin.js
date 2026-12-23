@@ -526,6 +526,7 @@ async function renderDashboard() {
 async function renderUsers(q = "") {
   document.getElementById("topbarActions").innerHTML = `
     <input type="search" id="userSearch" placeholder="Search ID / username…" value="${escapeHtml(q)}" style="width:210px" />
+    <button type="button" class="btn btn-outline btn-sm" onclick="downloadCsv('/admin/export/users','users.csv')">Export CSV</button>
   `;
   document.getElementById("userSearch").onkeydown = (e) => {
     if (e.key === "Enter") { offset = 0; renderUsers(e.target.value); }
@@ -1424,6 +1425,9 @@ async function renderSettings() {
 /* ---------- Audit ---------- */
 
 async function renderAudit() {
+  const _ta = document.getElementById("topbarActions");
+  if (_ta) _ta.innerHTML = `<button type="button" class="btn btn-outline btn-sm" onclick="downloadCsv('/admin/export/activity','activity.csv')">Export CSV</button>`;
+
   const data = await api(`/admin/audit-logs?offset=${offset}&limit=${LIMIT}`);
   const rows = data.items.map((a) => `
     <tr>

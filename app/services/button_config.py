@@ -214,7 +214,7 @@ async def save_button(
         entry["style"] = style
     # Always set icon key when provided (including empty → clear to default on read)
     if icon is not None:
-        icon_clean = str(icon).strip()
+        icon_clean = re.sub(r"[^0-9]", "", str(icon).strip())
         entry["icon"] = icon_clean if icon_clean else None
     data[key] = entry
     await set_setting(
