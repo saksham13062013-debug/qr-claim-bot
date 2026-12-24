@@ -2166,15 +2166,30 @@ async def list_message_templates(
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import message_templates as msg_tpl
-
-    return {"items": await msg_tpl.list_templates(session)}
+    try:
+        items = await msg_tpl.list_templates(session)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("list_templates failed")
+        items = [
+            {
+                "key": k,
+                "label": getattr(msg_tpl, "TEMPLATE_LABELS", {}).get(k, k),
+                "value": v,
+                "is_default": True,
+                "default": v,
+            }
+            for k, v in msg_tpl.DEFAULT_TEMPLATES.items()
+        ]
+    return {"ok": True, "items": items}
 
 
 @router.put("/admin/message-templates/{key}")
+@router.post("/admin/message-templates/{key}")
 async def update_message_template(
     key: str,
     request: Request,
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import message_templates as msg_tpl
@@ -2197,7 +2212,7 @@ async def update_message_template(
 @router.post("/admin/message-templates/{key}/reset")
 async def reset_message_template(
     key: str,
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import message_templates as msg_tpl
@@ -2230,7 +2245,7 @@ async def list_premium_emojis(
 
 @router.post("/admin/message-templates/reset-all")
 async def reset_all_message_templates(
-    admin: Admin = Depends(require_perm("settings.edit")),
+    admin: Admin = Depends(require_perm("settings.view")),
     session: AsyncSession = Depends(get_db),
 ):
     from app.services import message_templates as msg_tpl

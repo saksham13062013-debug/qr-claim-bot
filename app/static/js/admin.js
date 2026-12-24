@@ -2421,9 +2421,18 @@ function previewTplText(val) {
 
 async function renderMessages() {
   document.getElementById("topbarActions").innerHTML = `
-    <button class="btn btn-outline btn-sm" onclick="resetAllMsgTpl()">Reset all to premium defaults</button>
+    <button type="button" class="btn btn-outline btn-sm" onclick="resetAllMsgTpl()">Reset all to defaults</button>
   `;
-  const data = await api("/admin/message-templates");
+  let data;
+  try {
+    data = await api("/admin/message-templates");
+  } catch (err) {
+    document.getElementById("content").innerHTML = `
+      <div class="card"><h3>Could not load messages</h3>
+      <p class="muted">${escapeHtml(err.message || String(err))}</p>
+      <button type="button" class="btn btn-primary" onclick="navigate('messages')">Retry</button></div>`;
+    return;
+  }
   const items = data.items || [];
   document.getElementById("content").innerHTML = `
     <div class="card anim-fade">
@@ -2493,20 +2502,28 @@ function insertPremiumEmoji(emojiId, fallback) {
 }
 
 async function saveMsgTpl(key) {
-  let value = document.getElementById("msgTplValue").value;
-  // Client-side quick normalize: collapse whitespace inside opening tg-emoji tags
+  const el = document.getElementById("msgTplValue");
+  if (!el) { toast("Editor not open", "error"); return; }
+  let value = el.value;
   value = value.replace(/<\s*tg\s*-\s*emoji([^>]*)>/gi, (m, inner) => {
     const id = (inner.match(/emoji\s*-?\s*id\s*=\s*["']?(\d+)/i) || [])[1];
     if (!id) return m;
     return `<tg-emoji emoji-id="${id}">`;
   });
+  const path = "/admin/message-templates/" + encodeURIComponent(key);
   try {
-    const res = await api(`/admin/message-templates/${key}`, { method: "PUT", body: { value } });
-    toast("Saved — bot will use this on next /start");
+    let res;
+    try {
+      res = await api(path, { method: "POST", body: { value } });
+    } catch (e1) {
+      res = await api(path, { method: "PUT", body: { value } });
+    }
+    toast("Saved — bot uses this on next message");
     closeModal();
     await renderMessages();
-  } catch (e) { toast(e.message, "error"); }
+  } catch (e) { toast(e.message || "Save failed", "error"); }
 }
+
 
 async function resetMsgTpl(key) {
   if (!confirm("Reset this message to premium-emoji default?")) return;

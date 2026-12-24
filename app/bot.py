@@ -1031,7 +1031,7 @@ async def help_cmd(message: Message, bot: Bot):
 
 
 
-@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Withdraw", "💸 Withdraw"}))
+@router.message(F.chat.type == ChatType.PRIVATE, F.text.in_({"Withdraw", "💸 Withdraw", "withdraw", "WITHDRAW", "💰 Withdraw"}))
 @router.callback_query(F.data == "menu:withdraw")
 async def withdraw_start(event: Message | CallbackQuery, state: FSMContext, bot: Bot):
     user_obj = event.from_user
@@ -1443,27 +1443,29 @@ async def _send_claim_preview(
         photo = BufferedInputFile(png, filename=f"{qr.code}.png")
 
         try:
-            if hasattr(target, "answer_photo"):
-                await target.answer_photo(
-                    photo=photo,
-                    caption=caption,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=claim_flow_kb(qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()),
-                )
-            else:
-                await bot.send_photo(
-                    chat_id=chat_id,
-                    photo=photo,
-                    caption=caption,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=claim_flow_kb(qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()),
-                )
-        except Exception:
-            await target.answer(
-                caption,
+            await bot.send_photo(
+                chat_id=chat_id,
+                photo=photo,
+                caption=caption,
                 parse_mode=ParseMode.HTML,
-                reply_markup=claim_flow_kb(qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()),
+                reply_markup=claim_flow_kb(
+                    qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()
+                ),
             )
+        except Exception:
+            logger.exception("send claim QR photo failed code=%s", qr.code)
+            try:
+                await bot.send_message(
+                    chat_id,
+                    caption,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=claim_flow_kb(
+                        qr.code, getattr(qr, "payment_link", None), await load_btn_cfg()
+                    ),
+                )
+            except Exception:
+                logger.exception("send claim QR caption failed code=%s", qr.code)
+
 
 
 @router.callback_query(F.data.startswith("claim:"))
@@ -1478,7 +1480,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
     except Exception:
         pass
     chat_id = callback.message.chat.id if callback.message else user.id
-    _, finish = await sending_status(bot, chat_id)
+    anim = await sending_status(bot, chat_id)
     try:
         async with get_db_context() as session:
             db_user = await user_service.get_or_create_user(
@@ -1489,7 +1491,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                 last_name=user.last_name,
             )
             if db_user.status != UserStatus.ACTIVE:
-                await finish()
+                await anim.finish()
                 await bot.send_message(chat_id, f"{pe('ban')} Your account is disabled.")
                 return
 
@@ -1497,7 +1499,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                 session, "maintenance_mode", False
             )
             if maint:
-                await finish()
+                await anim.finish()
                 await bot.send_message(
                     chat_id, f"{pe('gear')} The bot is under maintenance. Please try later."
                 )
@@ -1506,7 +1508,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                 session, "claims_enabled", True
             )
             if not claims_on:
-                await finish()
+                await anim.finish()
                 await bot.send_message(chat_id, f"{pe('pause')} Claims are temporarily disabled.")
                 return
 
@@ -1518,7 +1520,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                         bot, user.id, channels
                     )
                     if not all_ok:
-                        await finish()
+                        await anim.finish()
                         fj = await msg_tpl.get_template(session, "msg_force_join")
                         await bot.send_message(
                             chat_id,
@@ -1548,7 +1550,7 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                 await session.commit()
             except ValueError as e:
                 err = str(e)
-                await finish()
+                await anim.finish()
                 if err == "QR_ALREADY_CLAIMED":
                     try:
                         from app.services.activity_log import log_claim
@@ -1567,6 +1569,9 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                 if err == "QR_EXPIRED":
                     await bot.send_message(
                         chat_id,
+                        f"{pe('clock')} This QR has expired.",
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=nav_kb(),
                     )
                     return
                 if err == "QR_NOT_FOUND":
@@ -1593,13 +1598,13 @@ async def claim_callback(callback: CallbackQuery, bot: Bot):
                 )
             except Exception:
                 pass
-        await finish()
+        await anim.finish()
         target = callback.message or callback
         await _send_claim_preview(target, bot, code, reserved=True)
     except Exception:
         logger.exception("claim_callback failed code=%s", code)
         try:
-            await finish()
+            await anim.finish()
         except Exception:
             pass
         try:
@@ -1625,7 +1630,7 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
     except Exception:
         pass
     chat_id = callback.message.chat.id if callback.message else user.id
-    _, finish = await sending_status(bot, chat_id)
+    anim = await sending_status(bot, chat_id)
     try:
         async with get_db_context() as session:
             db_user = await user_service.get_or_create_user(
@@ -1636,7 +1641,7 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
                 last_name=user.last_name,
             )
             if db_user.status != UserStatus.ACTIVE:
-                await finish()
+                await anim.finish()
                 await bot.send_message(chat_id, f"{pe('ban')} Your account is disabled.")
                 return
 
@@ -1648,7 +1653,7 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
                         bot, user.id, channels
                     )
                     if not all_ok:
-                        await finish()
+                        await anim.finish()
                         await bot.send_message(
                             chat_id,
                             f"{pe('lock')} Please join all required channels first.",
@@ -1696,7 +1701,7 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
                     )
                 except Exception:
                     pass
-                await finish()
+                await anim.finish()
                 if callback.message:
                     try:
                         await callback.message.edit_caption(
@@ -1730,7 +1735,7 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
                 except Exception:
                     pass
             except ValueError as e:
-                await finish()
+                await anim.finish()
                 err = str(e)
                 if err == "QR_ALREADY_CLAIMED":
                     await _send_already_claimed(
@@ -1755,7 +1760,7 @@ async def submit_claim_callback(callback: CallbackQuery, bot: Bot):
     except Exception:
         logger.exception("submit_claim failed code=%s", code)
         try:
-            await finish()
+            await anim.finish()
         except Exception:
             pass
         try:
